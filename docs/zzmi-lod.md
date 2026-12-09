@@ -51,4 +51,18 @@ A mod author or agent can use the [offline mesh viewer](zzmi-viewer.md) to check
 
 Use the exact failed selector from the old sidecar, including each index predicate it declares. The proof records the reviewer’s confirmation. When the proof matches, the launcher can replace the sidecar on the next launch if the current mapping replaces that selector, retains the affected LOD level, and passes the conflict and resource checks. Changes within the same executable version are reported for review. The launcher checks the local files it can resolve and leaves other mods in place during repair.
 
+
+## Diagnose detected breakage with Codex
+
+Run the optional watcher from a regular, unelevated terminal with an installed Codex CLI. Point it at your configured ZZMI folder and the launcher’s LOD recovery queue.
+
+```powershell
+$repairs = 'C:\XXMI Launcher\Performance\ZZMI\LOD-Recovery'
+New-Item -ItemType Directory -Path $repairs -Force
+New-Item -ItemType File -Path (Join-Path $repairs '.zzmi-lod-watcher-enabled')
+python tools/ZZMIViewer/watch_lod_repairs.py --requests $repairs --importer 'C:\XXMI Launcher\ZZMI' --codex (Get-Command codex.exe).Source
+```
+
+The watcher stages the repair request and available mapping and INI text for a read-only Codex session. It saves the result in `proposals/<request-id>/proposal.md`. A version change that only needs verification does not start an agent. The proposal is separate from the installed mod. An exact draw proof and reviewed replacement mapping are still required for the launcher to rebuild an existing override. Remove the enable marker or stop the watcher to pause dispatch. Use `--once` for one queue check.
+
 See how a published ZZMI modding tool derives target selectors from per-distance `hash.json` metadata. [LOD configuration generator](https://github.com/Satan1c/ZZMI_tools/blob/175bfa280db0f8ed5195b791db88c406e47219af/LoDsGenerator/LoDsGenerator.cs#L10)
