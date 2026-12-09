@@ -568,7 +568,12 @@ class ModelImporterPackage(Package):
         ini_path = Config.Active.Importer.importer_path / 'd3dx.ini'
         ini = self.ini or IniHandler(IniHandlerSettings(ignore_comments=False), Paths.App.read_text(ini_path))
 
-        exclude_patterns = ini.get_option_values('exclude_recursive', section_name='Include').get('Include', {})
+        exclude_patterns = list(ini.get_option_values('exclude_recursive', section_name='Include').get('Include', {}).values())
+        exclude_patterns = exclude_patterns or ['DISABLED*']
+        preserve = []
+        if self.metadata.package_name == 'ZZMI':
+            from core.zzmi_lod import LOD_SIDECAR_NAME
+            preserve.append(LOD_SIDECAR_NAME)
 
         mod_manager = ModManager()
         mod_result = mod_manager.optimize_mods_folder(
@@ -577,7 +582,7 @@ class ModelImporterPackage(Package):
             dry_run=False,
             use_cache=True,
             reset_cache=event.reset_cache,
-            exclude_patterns=exclude_patterns.values() or ['DISABLED*'],
+            exclude_patterns=[*exclude_patterns, *preserve],
         )
 
         Events.Fire(Events.Application.StatusUpdate(status=L('optimizing_ini_files_in_folder', 'Optimizing INI files in {folder_name} folder...').format(folder_name='ShaderFixes')))
@@ -585,7 +590,7 @@ class ModelImporterPackage(Package):
         shader_result = mod_manager.optimize_shaderfixes_folder(
             shaderfixes_path=Config.Active.Importer.importer_path / 'ShaderFixes',
             dry_run=False,
-            exclude_patterns=exclude_patterns.values() or ['DISABLED*'],
+            exclude_patterns=exclude_patterns,
         )
 
         if not event.silent:

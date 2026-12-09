@@ -321,6 +321,7 @@ class GameLauncher:
                     sync_installed_lods(
                         Config.Active.Importer.importer_path,
                         lambda: self.model_importer.get_lod_game_version(game_exe_path),
+                        Paths.App.Root / 'Performance' / 'ZZMI' / 'LOD-Recovery',
                     )
                 except (OSError, SnapshotError) as error:
                     log.warning('Could not check generated ZZMI LODs: %s', error)

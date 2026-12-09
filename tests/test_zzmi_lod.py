@@ -4,7 +4,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core.zzmi_lod import LOD_MAP_NAME, LOD_SIDECAR_NAME, prepare_archive_lods
+from core.zzmi_lod import (
+    LOD_MAP_NAME, LOD_SIDECAR_NAME, inspect_archive_lods, prepare_archive_lods,
+    read_lod_breakage_proof, write_lod_repair_request,
+)
 
 
 SOURCE_INI = b'''namespace = Example\\Skin
@@ -40,8 +43,13 @@ class ZZMILodTest(unittest.TestCase):
                             source_sha256=hashlib.sha256(SOURCE_INI).hexdigest(), aliases=[self.alias])
 
     def prepare(self, game_version=GAME_VERSION):
-        (self.root / LOD_MAP_NAME).write_text(json.dumps(self.mapping), encoding='utf-8')
+        self.save_mapping()
         return prepare_archive_lods(self.root, game_version)
+
+    def save_mapping(self):
+        data = json.dumps(self.mapping).encode('utf-8')
+        (self.root / LOD_MAP_NAME).write_bytes(data)
+        return hashlib.sha256(data).hexdigest()
 
     def test_unmapped_archive_does_not_generate_lod_override(self):
         self.assertIsNone(prepare_archive_lods(self.root))
@@ -112,6 +120,100 @@ class ZZMILodTest(unittest.TestCase):
             self.mapping['source_sha256'] = hashlib.sha256(data).hexdigest()
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 self.prepare()
+
+    def test_version_change_only_records_one_stable_pending_request(self):
+        sidecar = self.prepare()
+        original = sidecar.read_bytes()
+        self.assertEqual(inspect_archive_lods(self.root, GAME_VERSION, sidecar).status, 'healthy')
+        new_version = '1.2.3.5'
+        initial = inspect_archive_lods(self.root, new_version, sidecar)
+        self.assertEqual(initial.status, 'needs-verification')
+        self.assertIsNone(initial.replacement)
+        request_dir = self.root / 'requests'
+        request_kwargs = dict(mod_name='Example Skin', game_version=new_version)
+        request = write_lod_repair_request(request_dir, health=initial, **request_kwargs)
+        same_request = write_lod_repair_request(request_dir, health=initial, **request_kwargs)
+        self.assertEqual(request, same_request)
+        self.mapping['game_version'] = new_version
+        self.alias['target']['hash'] = '11224455'
+        self.save_mapping()
+        changed = inspect_archive_lods(self.root, new_version, sidecar)
+        self.assertEqual(changed.status, 'needs-verification')
+        self.assertIsNone(changed.replacement)
+        self.assertEqual(write_lod_repair_request(request_dir, health=changed, **request_kwargs), request)
+        report = json.loads(request.read_bytes())
+        self.assertEqual(report['mapping_sha256'], changed.mapping_sha256)
+        self.assertEqual(sidecar.read_bytes(), original)
+
+    def test_matching_new_version_mapping_preserves_identical_overrides(self):
+        sidecar = self.prepare()
+        original = sidecar.read_bytes()
+        self.mapping['game_version'] = '1.2.3.5'
+        self.save_mapping()
+        health = inspect_archive_lods(self.root, '1.2.3.5', sidecar)
+        self.assertEqual(health.status, 'healthy')
+        self.assertEqual(sidecar.read_bytes(), original)
+
+    def test_inspection_reports_missing_referenced_buffer(self):
+        source_data = SOURCE_INI + b'vb0 = ResourcePosition\n\n[ResourcePosition]\nfilename = buffers/skin.buf\n'
+        self.source.write_bytes(source_data)
+        self.mapping['source_sha256'] = hashlib.sha256(source_data).hexdigest()
+        sidecar = self.prepare()
+        health = inspect_archive_lods(self.root, '1.2.3.5', sidecar)
+        self.assertEqual(health.status, 'repair-required')
+        self.assertIn('buffers/skin.buf', health.reason)
+        self.assertIsNone(health.replacement)
+        (self.root / 'buffers').mkdir()
+        (self.root / 'buffers' / 'skin.buf').write_bytes(b'replacement buffer')
+        self.assertEqual(inspect_archive_lods(self.root, GAME_VERSION, sidecar).status, 'healthy')
+
+    def test_requires_verified_draw_evidence_and_replacement_mapping(self):
+        sidecar = self.prepare()
+        original = sidecar.read_bytes()
+        new_version = '1.2.3.5'
+        failed_selector = self.alias['target'].copy()
+        self.mapping['game_version'] = new_version
+        self.alias['target']['hash'] = '11224455'
+        proof_file = self.root / 'repair.proof.json'
+        self.assertIsNone(read_lod_breakage_proof(proof_file))
+        proof_data = dict(schema=1, game_version=new_version,
+                          sidecar_sha256=hashlib.sha256(original).hexdigest(),
+                          mapping_sha256=self.save_mapping(), failed_selector=failed_selector)
+
+        def inspect_with_proof():
+            proof_file.write_bytes(json.dumps(proof_data).encode('utf-8'))
+            return inspect_archive_lods(self.root, new_version, sidecar, read_lod_breakage_proof(proof_file))
+
+        replacement = inspect_with_proof().replacement
+        self.assertEqual(replacement[0], sidecar)
+        self.assertIn(b'hash = 11224455', replacement[1])
+        self.assertNotIn(b'hash = AABBCCDD', replacement[1])
+        self.assertEqual(sidecar.read_bytes(), original)
+
+        self.alias['target']['hash'] = '99887766'
+        self.save_mapping()
+        self.assertIsNone(inspect_with_proof().replacement)
+        self.alias['target']['hash'] = 'AABBCCDD'
+        proof_data['mapping_sha256'] = self.save_mapping()
+        self.assertIsNone(inspect_with_proof().replacement)
+        self.alias['target']['hash'] = '11224455'
+        self.alias['lod'] = 2
+        proof_data['mapping_sha256'] = self.save_mapping()
+        self.assertIsNone(inspect_with_proof().replacement)
+
+    def test_same_build_draw_evidence_does_not_allow_automatic_replacement(self):
+        sidecar = self.prepare()
+        failed_selector = self.alias['target'].copy()
+        original = sidecar.read_bytes()
+        self.alias['target']['hash'] = '11224455'
+        proof_file = self.root / 'repair.proof.json'
+        proof_file.write_bytes(json.dumps(dict(schema=1, game_version=GAME_VERSION,
+                                               sidecar_sha256=hashlib.sha256(original).hexdigest(),
+                                               mapping_sha256=self.save_mapping(),
+                                               failed_selector=failed_selector)).encode('utf-8'))
+        result = inspect_archive_lods(self.root, GAME_VERSION, sidecar, read_lod_breakage_proof(proof_file))
+        self.assertEqual(result.status, 'repair-required')
+        self.assertIsNone(result.replacement)
 
 
 if __name__ == '__main__':

@@ -25,8 +25,30 @@ Include one `xxmi-zzmi-lod.json` alongside the source INI or in an ancestor fold
 ```
 
 - The source INI needs an explicit `namespace = ...` preamble and a unique `TextureOverride` section for each referenced source draw. Specify exact integer index predicates when the source draw uses them. Map each required vertex or index buffer draw separately.
-- Use version-matched selectors and confirm that the target draw slots and skinning accept the source mod’s resources. Capture data or a reviewed mapping supplies the selectors and component correspondence. An agent can help review that mapping and inspect rendered captures.
-- The launcher validates source bytes, version and overlapping exact draw selectors within the archive before writing `xxmi-generated-lods.ini` next to the source INI. Both INIs share the same namespace. Enable or disable the containing mod directory as a unit. When the launcher starts the game, it checks generated sidecars again. It can complete a deferred import once the installed version is known, or disable an outdated generated sidecar while preserving its bytes. Review the mapping again after a game or source mod update.
+- Use version-matched selectors and confirm that the target draw slots and skinning accept the source mod’s resources. Capture data or a reviewed mapping supplies the selectors and component correspondence. An agent can help review that mapping and inspect an offline render of the replacement mesh.
+- The launcher validates source bytes, version and overlapping exact draw selectors within the archive before writing `xxmi-generated-lods.ini` next to the source INI. Both INIs share the same namespace. Enable or disable the containing mod directory as a unit.
 - Verify near, middle and far renders on Windows. Check animation, facial expressions and textures across transitions. Library-wide conflicts and compatibility with arbitrary skeleton layouts require in-game validation.
+
+## After a game update
+
+Launch through XXMI to check installed sidecars. The launcher keeps the existing overrides when the executable version changes. A matching versioned mapping can confirm the same overrides. Unverified changes and detected problems, such as missing local buffers referenced by the skin commands, create a JSON request in the launcher’s `Performance/ZZMI/LOD-Recovery` folder. Repeated launches update the same request for the same mod, installed game version, and sidecar bytes.
+
+A mod author or agent can use the [offline mesh viewer](zzmi-viewer.md) to check replacement geometry, indices, and base-color textures with the game closed. Validating that the game still issues a particular draw requires draw evidence from that game version. After confirming a newer game version broke an override, review the replacement mapping, update `xxmi-zzmi-lod.json`, and save a local proof alongside the request. For `zzmi-lod-<id>.json` use `zzmi-lod-<id>.proof.json`.
+
+```json
+{
+  "schema": 1,
+  "game_version": "1.2.3.5",
+  "sidecar_sha256": "copy the old sidecar SHA-256 from the request",
+  "mapping_sha256": "SHA-256 of the reviewed replacement mapping JSON bytes",
+  "failed_selector": {
+    "hash": "aabbccdd",
+    "match_first_index": 12,
+    "match_index_count": 3
+  }
+}
+```
+
+Use the exact failed selector from the old sidecar, including each index predicate it declares. The proof records the reviewer’s confirmation. When the proof matches, the launcher can replace the sidecar on the next launch if the current mapping replaces that selector, retains the affected LOD level, and passes the conflict and resource checks. Changes within the same executable version are reported for review. The launcher checks the local files it can resolve and leaves other mods in place during repair.
 
 See how a published ZZMI modding tool derives target selectors from per-distance `hash.json` metadata. [LOD configuration generator](https://github.com/Satan1c/ZZMI_tools/blob/175bfa280db0f8ed5195b791db88c406e47219af/LoDsGenerator/LoDsGenerator.cs#L10)

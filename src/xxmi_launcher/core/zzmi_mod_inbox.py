@@ -1,5 +1,6 @@
 """Install complete mod ZIPs from a user-selected ZZMI download folder."""
 
+from dataclasses import replace
 import hashlib
 import json
 from itertools import islice
@@ -113,23 +114,29 @@ def _sidecar_receipt(mod, sidecar, data):
     return {'path': sidecar.relative_to(mod).as_posix(), 'sha256': hashlib.sha256(data).hexdigest()}
 
 
-def _write_receipt(mod, receipt):
+def _write_atomic(path, data):
     pending = None
     try:
-        with tempfile.NamedTemporaryFile(dir=mod, delete=False, mode='w', encoding='utf-8') as stream:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
             pending = Path(stream.name)
-            json.dump(receipt, stream)
-        pending.replace(checked_path(mod / RECEIPT))
+            stream.write(data)
+        pending.replace(checked_path(path))
     finally:
         if pending is not None:
             pending.unlink(missing_ok=True)
 
 
-def sync_installed_lods(importer, game_version):
-    """Refresh owned LODs before game start, including imports made before game detection."""
+def _write_receipt(mod, receipt):
+    _write_atomic(mod / RECEIPT, json.dumps(receipt).encode('utf-8'))
+
+
+def sync_installed_lods(importer, game_version, request_dir=None):
+    """Check managed LODs before launch, leaving working overrides in place."""
+    importer = checked_path(importer)
     mods = checked_path(importer / 'Mods')
     if not mods.is_dir():
         return
+    directory = checked_path(request_dir or importer / '.xxmi-lod-repairs')
     version = None
     resolved = False
     for mod in sorted(mods.iterdir()):
@@ -142,56 +149,125 @@ def sync_installed_lods(importer, game_version):
             if not resolved:
                 version = game_version()
                 resolved = True
-            _sync_mod_lods(mods, mod, receipt, version)
+            _sync_mod_lods(mods, mod, receipt, version, directory)
         except (OSError, ValueError, SnapshotError) as error:
-            log.warning('Could not update ZZMI LODs for %s: %s', mod.name, error)
+            log.warning('Could not check ZZMI LODs for %s: %s', mod.name, error)
 
 
-def _sync_mod_lods(mods, mod, receipt, version):
-    from core.zzmi_lod import LOD_MAP_NAME, LOD_SIDECAR_NAME, render_archive_lods, write_archive_lods
+def _sync_mod_lods(mods, mod, receipt, version, directory):
+    from core.zzmi_lod import LODHealth, LOD_MAP_NAME, LOD_SIDECAR_NAME, render_archive_lods, write_lod_repair_request
 
     mapping = checked_path(mod / safe_relative(receipt['lod_mapping']))
     if mapping.name != LOD_MAP_NAME:
         raise ValueError('Invalid managed LOD mapping path')
-    try:
-        updated = render_archive_lods(mapping.parent, version)
-    except ValueError as error:
-        updated = None
-        log.debug('ZZMI mod %s has no usable LOD mapping for this launch: %s', mod.name, error)
-
     previous = receipt.get('lod_sidecar')
     if isinstance(previous, dict):
         sidecar = checked_path(mod / safe_relative(previous.get('path')))
         if sidecar.name != LOD_SIDECAR_NAME:
             raise ValueError('Invalid managed LOD sidecar path')
         if sidecar.is_file():
-            with sidecar.open('rb') as stream:
-                data = stream.read(4 * 1024**2 + 1)
-            if previous != _sidecar_receipt(mod, sidecar, data):
-                raise ValueError('Managed LOD sidecar was edited; inspect it before updating')
-            if updated == (sidecar, data):
-                return
-            inactive = checked_path(sidecar.with_name(f"DISABLED_{previous['sha256'][:16]}_{sidecar.name}"))
-            if inactive.exists():
-                with inactive.open('rb') as stream:
-                    if stream.read(len(data) + 1) != data:
-                        raise ValueError('The disabled LOD backup path is occupied')
-            sidecar.replace(inactive)
-            log.info('Disabled an outdated generated ZZMI LOD sidecar for %s', mod.name)
+            _sync_existing_lod(mods, mod, receipt, version, directory, mapping, sidecar)
+            return
+    reason = 'The LOD mapping is missing.'
+    try:
+        updated = render_archive_lods(mapping.parent, version)
+    except ValueError as error:
+        reason = str(error)
+        updated = None
     if updated is None:
+        if previous:
+            health = LODHealth('repair-required', f'Managed LOD sidecar is missing. {reason}', None,
+                               previous.get('sha256', ''), None)
+            write_lod_repair_request(directory, mod_name=mod.name, game_version=version, health=health)
+        else:
+            log.debug('ZZMI mod %s has no usable LOD mapping for this launch: %s', mod.name, reason)
         return
 
     sidecar, data = updated
-    keys = set(_selectors(data))
-    if any(key in keys for key in override_hashes(mods, lambda: True, exclude=mod)):
+    if _conflicting_lods(mods, mod, data):
         log.warning('Skipped generated LODs for %s because another active mod uses a target hash', mod.name)
         return
     if sidecar.exists():
         raise ValueError('LOD sidecar path already contains an unmanaged file')
     receipt['lod_sidecar'] = _sidecar_receipt(mod, sidecar, data)
     _write_receipt(mod, receipt)
-    write_archive_lods(sidecar, data)
-    log.info('Updated generated ZZMI LODs for %s', mod.name)
+    _write_atomic(sidecar, data)
+    log.info('Created missing ZZMI LODs for %s', mod.name)
+
+
+def _sync_existing_lod(mods, mod, receipt, version, directory, mapping, sidecar):
+    from core.zzmi_lod import inspect_archive_lods, read_lod_breakage_proof, write_lod_repair_request
+
+    health = inspect_archive_lods(mapping.parent, version, sidecar)
+    actual = {'path': sidecar.relative_to(mod).as_posix(), 'sha256': health.sidecar_sha256}
+    pending = receipt.get('lod_pending')
+    if isinstance(pending, dict) and actual == pending.get('sidecar'):
+        _finish_lod_repair(mod, receipt, directory)
+    if receipt['lod_sidecar'] != actual:
+        health = replace(health, status='repair-required', reason='Managed sidecar differs from its import receipt.')
+        write_lod_repair_request(directory, mod_name=mod.name, game_version=version, health=health)
+        return
+    if health.status == 'healthy':
+        write_lod_repair_request(directory, mod_name=mod.name, game_version=version,
+                                 health=replace(health, status='resolved'), existing_only=True)
+        return
+    request = write_lod_repair_request(directory, mod_name=mod.name, game_version=version, health=health)
+    proof = read_lod_breakage_proof(request.with_suffix('.proof.json'))
+    if proof is None:
+        return
+    health = inspect_archive_lods(mapping.parent, version, sidecar, proof=proof)
+    if health.replacement is None:
+        if health.status != 'healthy':
+            write_lod_repair_request(directory, mod_name=mod.name, game_version=version, health=health)
+        return
+    destination, data = health.replacement
+    if destination != sidecar or _conflicting_lods(mods, mod, data):
+        health = replace(health, reason='The confirmed repair would conflict with another active override.')
+        write_lod_repair_request(directory, mod_name=mod.name, game_version=version, health=health)
+        return
+    _replace_known_lod(mod, receipt, sidecar, data, directory, version, health)
+    log.info('Rebuilt ZZMI LODs for %s using confirmed breakage evidence', mod.name)
+
+
+def _finish_lod_repair(mod, receipt, directory):
+    from core.zzmi_lod import LODHealth, write_lod_repair_request
+
+    pending = receipt['lod_pending']
+    previous = receipt['lod_sidecar']
+    health = LODHealth('repaired', 'Rebuilt using the reviewed replacement mapping.',
+                       pending['generated_version'], previous['sha256'], pending['mapping_sha256'])
+    write_lod_repair_request(directory, mod_name=mod.name, game_version=pending['version'], health=health)
+    receipt['lod_sidecar'] = pending['sidecar']
+    receipt.pop('lod_pending')
+    _write_receipt(mod, receipt)
+
+
+def _replace_known_lod(mod, receipt, sidecar, data, directory, version, health):
+    previous = receipt['lod_sidecar']
+    with sidecar.open('rb') as stream:
+        original = stream.read(4 * 1024**2 + 1)
+    if previous != _sidecar_receipt(mod, sidecar, original):
+        raise ValueError('The existing LOD sidecar changed during repair')
+    backup = checked_path(sidecar.with_name(f"DISABLED_{previous['sha256'][:16]}_{sidecar.name}"))
+    if backup.exists():
+        with backup.open('rb') as stream:
+            if stream.read(len(original) + 1) != original:
+                raise ValueError('The LOD rollback path is occupied by different bytes')
+    else:
+        _write_atomic(backup, original)
+    # Journal the new digest and original request before replacing the active file.
+    receipt['lod_pending'] = {
+        'sidecar': _sidecar_receipt(mod, sidecar, data), 'version': version,
+        'generated_version': health.generated_version, 'mapping_sha256': health.mapping_sha256,
+    }
+    _write_receipt(mod, receipt)
+    _write_atomic(sidecar, data)
+    _finish_lod_repair(mod, receipt, directory)
+
+
+def _conflicting_lods(mods, mod, data):
+    keys = set(_selectors(data))
+    return any(key in keys for key in override_hashes(mods, lambda: True, exclude=mod))
 
 
 class ZZMIInbox:
