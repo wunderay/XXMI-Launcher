@@ -41,8 +41,8 @@ class TestZZMIOutfits(unittest.TestCase):
         alpha, beta = [part for part in ini.split('\n\n') if part.startswith('[TextureOverride')]
         self.assertEqual(ini.count('hash = 0123abcd'), 1)
         self.assertIn('global persist $outfit_alpha = 0', ini)
-        self.assertIn('key = ctrl no_alt no_shift VK_F1\ntype = cycle\n$outfit_alpha = 0, 1, 2', ini)
-        self.assertIn('key = ctrl no_alt no_shift VK_F2\ntype = cycle\n$outfit_beta = 0, 1', ini)
+        self.assertIn('key = no_modifiers VK_F1\ntype = cycle\n$outfit_alpha = 0, 1, 2', ini)
+        self.assertIn('key = no_modifiers VK_F2\ntype = cycle\n$outfit_beta = 0, 1', ini)
         self.assertIn('match_first_index = 15\nmatch_index_count = 300', alpha)
         self.assertIn('if $outfit_alpha == 1\n    Resource\\ZZMI\\Diffuse = ref ResourceOutfit1', alpha)
         self.assertIn('elif $outfit_alpha == 2\n    Resource\\ZZMI\\Diffuse = ref ResourceOutfit2', alpha)
@@ -115,7 +115,7 @@ class TestFullZZMIOutfits(unittest.TestCase):
         self.root = Path(directory.name)
         self.mods = self.root / 'ZZMI' / 'Mods'
         self.mods.mkdir(parents=True)
-        (self.mods / 'Existing.ini').write_text('[KeyInUse]\nkey = ctrl no_alt no_shift VK_F11\n', encoding='utf-8')
+        (self.mods / 'Existing.ini').write_text('[KeyInUse]\nkey = no_ctrl alt no_shift X\n', encoding='utf-8')
         self.profile = self.root / 'Profile.json'
         self.output = self.root / 'ReadyOutfits'
         self.content = {'version': 2, 'characters': [
@@ -179,8 +179,8 @@ post $active = 0
     def test_preserves_mesh_shader_and_merged_logic(self):
         self.assertEqual(self.build_package(), self.output)
         gate = (self.output / 'Switcher.ini').read_text()
-        self.assertIn('key = ctrl no_alt no_shift VK_F9', gate)
-        self.assertIn('key = ctrl no_alt no_shift VK_F8', gate)
+        self.assertIn('key = no_ctrl alt no_shift V', gate)
+        self.assertIn('key = no_ctrl alt no_shift C', gate)
         self.assertIn('$outfit_alpha = 0, 1, 2', gate)
         self.assertIn('$outfit_beta = 0, 1', gate)
         variant = self.output / 'alpha' / 'two'
