@@ -65,6 +65,7 @@ class LODWatcherTests(unittest.TestCase):
             self.assertEqual(command[:4], [str(self.codex), '--ask-for-approval', 'never', 'exec'])
             self.assertEqual(command[command.index('--sandbox') + 1], 'read-only')
             self.assertIn('--ignore-user-config', command)
+            self.assertIn('windows.sandbox="unelevated"', command)
             self.assertEqual(options['timeout'], self.watcher.TIMEOUT_SECONDS)
             self.assertFalse(options['shell'])
             self.assertNotIn('unexpected-command', options['input'])

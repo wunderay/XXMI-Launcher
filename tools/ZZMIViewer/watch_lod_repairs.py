@@ -110,7 +110,8 @@ def run_proposal(codex: Path, mod: Path, request: dict, current) -> str | None:
         output = workspace / 'response.md'
         command = [str(codex), '--ask-for-approval', 'never', 'exec', '--sandbox', 'read-only',
                    '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--ignore-rules',
-                   '-c', 'web_search="disabled"', '-C', str(workspace), '-o', str(output), '-']
+                   '-c', 'web_search="disabled"', '-c', 'windows.sandbox="unelevated"',
+                   '-C', str(workspace), '-o', str(output), '-']
         if not current():
             return None
         try:
