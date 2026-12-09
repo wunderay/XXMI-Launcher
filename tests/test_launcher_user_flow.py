@@ -274,12 +274,22 @@ class LauncherUserFlowTests(unittest.TestCase):
 
     @isolated_gui_case
     def test_zzmi_mod_backup_buttons_dispatch_separate_application_actions(self):
-        from gui.windows.settings.settings_content_frame import OptionWidgetValueButton
+        from gui.windows.settings.settings_content_frame import (
+            OptionWidgetValueButton, OptionWidgetValueCheckbox, OptionWidgetValueInputString,
+        )
         self.Config.Launcher.active_importer = 'ZZMI'
         backups, restores = [], []
         self.Events.Subscribe(self.Events.Application.BackupModState, backups.append, caller_id=self)
         self.Events.Subscribe(self.Events.Application.RestoreModState, restores.append, caller_id=self)
         frame, rows = self.open_importer_settings()
+        path = str(self.root_path / 'Downloads')
+        with patch('gui.windows.settings.frames.importer_settings_frame.filedialog.askdirectory', return_value=path):
+            frame.choose_mod_download_folder()
+        field = rows['Vars.Importers.ZZMI.Importer.mod_download_folder'].grab(OptionWidgetValueInputString)
+        self.assertEqual(field.get(), path)
+        checkbox = rows['Vars.Importers.ZZMI.Importer.capture_frame_times'].grab(OptionWidgetValueCheckbox)
+        self.Vars.Importers.ZZMI.Importer.capture_frame_times.set(False)
+        self.assertFalse(checkbox.get())
         rows['Back up...'].grab(OptionWidgetValueButton).invoke()
         rows['Restore...'].grab(OptionWidgetValueButton).invoke()
         self.assertEqual(len(backups), 1)

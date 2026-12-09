@@ -256,7 +256,7 @@ class ModelImporterSettingsFrame(SettingsContentFrame):
                     options=(SettingsOption(
                         label_text=L('zzmi_mod_download_label', 'Download folder'),
                         widget=OptionWidget.INPUT_STR,
-                        value_variable='Vars.Active.Importer.mod_download_folder',
+                        value_variable='Vars.Importers.ZZMI.Importer.mod_download_folder',
                         input_button_text=L('settings_browse_path_button', 'Browse...'),
                         input_button_command=self.choose_mod_download_folder,
                         load_if=Condition(predicate=lambda: Config.Launcher.active_importer == 'ZZMI'),
@@ -271,7 +271,7 @@ class ModelImporterSettingsFrame(SettingsContentFrame):
                     options=(SettingsOption(
                         label_text=L('zzmi_capture_frames_label', 'Record game frame times'),
                         widget=OptionWidget.CHECKBOX,
-                        value_variable='Vars.Active.Importer.capture_frame_times',
+                        value_variable='Vars.Importers.ZZMI.Importer.capture_frame_times',
                         load_if=Condition(predicate=lambda: Config.Launcher.active_importer == 'ZZMI'),
                         tooltip=L('zzmi_capture_frames_tooltip',
                             'If a supported PresentMon is installed, automatically record frame times '
@@ -583,9 +583,9 @@ class ModelImporterSettingsFrame(SettingsContentFrame):
 
     @staticmethod
     def choose_mod_download_folder():
-        folder = filedialog.askdirectory(initialdir=Vars.Active.Importer.mod_download_folder.get())
+        folder = filedialog.askdirectory(initialdir=Vars.Importers.ZZMI.Importer.mod_download_folder.get())
         if folder:
-            Vars.Active.Importer.mod_download_folder.set(folder)
+            Vars.Importers.ZZMI.Importer.mod_download_folder.set(folder)
 
     @staticmethod
     def change_importer_folder():
