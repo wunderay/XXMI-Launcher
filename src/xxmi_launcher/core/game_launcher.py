@@ -363,6 +363,8 @@ class GameLauncher:
         )
 
         self.notify_d3d11_mode_required()
+        if Config.Launcher.active_importer == 'ZZMI' and Config.Active.Importer.capture_frame_times:
+            self.start_zzmi_frame_capture(launch_context.process_name, game_exe_path)
 
         inject_dll_paths = []
         if Config.Active.Importer.extra_libraries_enabled:
@@ -399,6 +401,38 @@ class GameLauncher:
 
         if launch_context.parent_process:
             launch_context.parent_process.stop()
+
+    def start_zzmi_frame_capture(self, process_name, game_exe_path):
+        import json
+
+        from core.zzmi_frame_capture import start_zzmi_capture
+
+        try:
+            capture = start_zzmi_capture(Paths.App.Root / 'Performance' / 'ZZMI', process_name=process_name)
+        except FileNotFoundError as error:
+            log.debug('ZZMI frame capture unavailable: %s', error)
+        except (ValueError, OSError, ImportError) as error:
+            log.warning('ZZMI frame capture could not start: %s', error)
+        else:
+            log.info('Recording ZZMI frame times to %s', capture)
+            settings = Config.Active.Migoto
+            context = {
+                'executable': process_name,
+                'game_file_version': self.model_importer.get_lod_game_version(game_exe_path),
+                'detected_xxmi_version': self.xxmi_dll_identity.version if self.xxmi_dll_identity else None,
+                'requested_preparation_mode': settings.preparation_mode,
+                'requested_cpu_cache': settings.preparation_cpu_cache_enabled,
+                'requested_gpu_cache': settings.preparation_gpu_cache_enabled,
+                'requested_adaptive_learning': settings.preparation_adaptive_learning,
+                'launcher_file_prefetch': Config.Launcher.prefetch_mod_files,
+            }
+            try:
+                with capture.with_name('launcher.json').open('x', encoding='utf-8') as metadata:
+                    json.dump(context, metadata, indent=2)
+            except FileExistsError:
+                pass
+            except OSError as error:
+                log.debug('Could not write the ZZMI frame capture context: %s', error)
 
     @staticmethod
     def notify_d3d11_mode_required():

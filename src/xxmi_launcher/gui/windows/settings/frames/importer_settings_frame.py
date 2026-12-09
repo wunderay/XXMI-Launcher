@@ -267,6 +267,19 @@ class ModelImporterSettingsFrame(SettingsContentFrame):
                 ),
 
                 SettingsSection(
+                    label_text=L('zzmi_performance_section', 'Performance recording'),
+                    options=(SettingsOption(
+                        label_text=L('zzmi_capture_frames_label', 'Record game frame times'),
+                        widget=OptionWidget.CHECKBOX,
+                        value_variable='Vars.Active.Importer.capture_frame_times',
+                        load_if=Condition(predicate=lambda: Config.Launcher.active_importer == 'ZZMI'),
+                        tooltip=L('zzmi_capture_frames_tooltip',
+                            'If a supported PresentMon is installed, automatically record frame times '
+                            'for each ZZMI game session under the launcher’s Performance folder.'),
+                    ),),
+                ),
+
+                SettingsSection(
                     label_text=L('mod_backup_section', 'Mod backups'),
                     options=(
                         SettingsOption(

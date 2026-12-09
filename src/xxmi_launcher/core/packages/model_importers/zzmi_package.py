@@ -33,6 +33,7 @@ class ZZMIConfig(ModelImporterConfig):
     game_process_exe: str = "ZenlessZoneZero.exe"
     importer_folder: str = 'ZZMI/'
     mod_download_folder: str = ''
+    capture_frame_times: bool = True
     launch_options: str = ''
     xxmi_dll_inject_mode: InjectMode = InjectMode.HOOK
     d3dx_ini: dict[str, dict[str, dict[str, Any]]] = field(default_factory=lambda: {
