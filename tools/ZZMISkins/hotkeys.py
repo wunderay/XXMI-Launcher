@@ -5,7 +5,7 @@ import stat
 
 
 MODIFIERS = frozenset({'ctrl', 'alt', 'shift'})
-DEFAULT_KEYS = tuple(f'ctrl alt shift {key}' for key in (
+DEFAULT_KEYS = tuple(f'ctrl no_alt no_shift {key}' for key in (
     'VK_F11', 'VK_F9', 'VK_F8', 'VK_F7', 'VK_F6', 'VK_F5', 'VK_F3', 'VK_F2', 'VK_F1',
     *'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
 ))
@@ -112,13 +112,15 @@ def select_hotkey(mods_root, preferred=None, used=(), *, bindings=None):
         occupied.update(_chords(value))
     if preferred is not None:
         if not isinstance(preferred, str):
-            raise ValueError('Hotkey must be a function key, letter, digit, or chord.')
+            raise ValueError('Hotkeys can use at most two keys: one modifier and one letter, digit, or function key.')
         tokens = preferred.lower().replace('+', ' ').split()
         if len(tokens) == 1:
-            tokens = ['ctrl', 'alt', 'shift', *tokens]
+            tokens = ['ctrl', *tokens]
         key = _base_key(tokens[-1]) if tokens else None
-        if key is None or key in {'F4', 'F10', 'F12'} or len(set(tokens[:-1])) != len(tokens[:-1]) or not set(tokens[:-1]) <= MODIFIERS:
-            raise ValueError('Use a letter, digit, or unreserved function key with optional Ctrl, Alt, and Shift.')
+        if len(tokens) > 2:
+            raise ValueError('Hotkeys can use at most two keys: one modifier and one base key.')
+        if key is None or key in {'F4', 'F10', 'F12'} or not set(tokens[:-1]) <= MODIFIERS:
+            raise ValueError('Use a letter, digit, or unreserved function key with at most one of Ctrl, Alt, or Shift.')
         # Emit exact variants for custom chords, so pressing additional modifiers cannot trigger another outfit.
         modifiers = (name if name in tokens[:-1] else f'no_{name}' for name in ('ctrl', 'alt', 'shift'))
         candidate = ' '.join((*modifiers, f'VK_{key}' if key.startswith('F') and len(key) > 1 else key))

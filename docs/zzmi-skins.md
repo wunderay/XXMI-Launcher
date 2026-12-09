@@ -5,7 +5,7 @@ Build one profile for all characters you want to switch. Each character has an i
 ## Package your mods
 
 1. Pick the working outfits for each character. Keep each original mod in its own folder, including its INIs, textures, mesh buffers, and HLSL. Keep the originals outside `Mods` or under a `DISABLED_` folder inside `Mods` to avoid duplicate overrides.
-2. Create a `Profile.json` file. Each `source` is a local mod folder. Relative paths are based on the profile’s location. Use a lowercase identifier for each character and outfit. The optional `key` overrides automatic hotkey selection.
+2. Create a `Profile.json` file. Each `source` is a local mod folder. Relative paths are based on the profile’s location. Use a lowercase identifier for each character and outfit. The optional `key` overrides automatic selection. Hotkeys use at most two held keys, such as `Ctrl+F11` or `Shift+Q`. A bare key name in the profile uses Ctrl with that key. Rebuild a previously generated outfit package to update its bindings.
 
    ```json
    {
@@ -31,7 +31,7 @@ Build one profile for all characters you want to switch. Each character has an i
 3. Run `python tools/ZZMISkins/build.py path/to/Profile.json --mods-dir "path/to/ZZMI/Mods" --output "path/to/ZZMI/Mods/Outfits"`. The tool reads installed bindings and writes a new package with its shortcuts in `Switcher.ini`. It leaves the source mods intact. Keep one generated outfit package enabled. To update, build into a new folder, then disable the old package and enable the new one before reloading.
 4. Press the character’s shortcut listed in `Switcher.ini`. The first option is vanilla. The remaining options follow `outfits` in order. Select vanilla before reordering outfits so a remembered position points to your intended appearance.
 
-The first automatic choice is **Ctrl+Alt+Shift+F11**. The builder falls back to another chord when an installed INI could fire on the same keys, including bindings in disabled outfit sources. An audit of 20 upstream and example INIs left the first choice available. [Stock ZZMI](https://github.com/leotorrez/ZZMI-Package/tree/46dc588d0e1fdb8f04bde7959c6aa44b75280004/ZZMI) · [Sigrid example](https://github.com/Satan1c/ZZMI_tools/blob/175bfa280db0f8ed5195b791db88c406e47219af/VersionFixerGenerator/PlayerCharacterData/SigridSportswear/resources/Sigrid.ini)
+The first automatic choice is **Ctrl+F11**. The builder falls back to another chord when an installed INI could fire on the same keys, including bindings in disabled outfit sources. An audit of 20 upstream and example INIs left the first choice available. [Stock ZZMI](https://github.com/leotorrez/ZZMI-Package/tree/46dc588d0e1fdb8f04bde7959c6aa44b75280004/ZZMI) · [Sigrid example](https://github.com/Satan1c/ZZMI_tools/blob/175bfa280db0f8ed5195b791db88c406e47219af/VersionFixerGenerator/PlayerCharacterData/SigridSportswear/resources/Sigrid.ini)
 
 ## Compatibility
 
