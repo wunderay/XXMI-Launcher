@@ -1,0 +1,44 @@
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+import tempfile
+import unittest
+
+
+PATH = Path(__file__).resolve().parents[1] / 'tools' / 'ZZMISkins' / 'hotkeys.py'
+SPEC = spec_from_file_location('zzmi_hotkeys', PATH)
+HOTKEYS = module_from_spec(SPEC)
+SPEC.loader.exec_module(HOTKEYS)
+
+
+class ZZMIHotkeysTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name) / 'Mods'
+        self.root.mkdir()
+
+    def test_default_key_avoids_stock_and_mod_bindings(self):
+        main = self.root.parent / 'd3dx.ini'
+        main.write_text('[Hunting]\nreload_config = F10\n[KeyCore]\nkey = no_modifiers F11\n')
+        self.assertEqual(HOTKEYS.select_hotkey(self.root), 'ctrl alt shift VK_F11')
+        mod = self.root / 'Popular.ini'
+        mod.write_text('[KeyCycle]\nkey = Alt VK_F11 Ctrl\nback = Ctrl+Alt+Shift+0x78\n', encoding='utf-16')
+        self.assertEqual(HOTKEYS.select_hotkey(self.root), 'ctrl alt shift VK_F8')
+
+    def test_override_cannot_collide_and_selections_remain_distinct(self):
+        self.root.joinpath('Other.ini').write_text('[KeyCycle]\nkey = F7\n')
+        with self.assertRaisesRegex(ValueError, 'conflicts'):
+            HOTKEYS.select_hotkey(self.root, 'F7')
+        first = HOTKEYS.select_hotkey(self.root)
+        second = HOTKEYS.select_hotkey(self.root, used=[first])
+        self.assertEqual(second, 'ctrl alt shift VK_F9')
+        self.assertEqual(HOTKEYS.select_hotkey(self.root, 'Ctrl+Shift+Q'), 'ctrl no_alt shift Q')
+
+    def test_scan_excludes_own_output_but_includes_disabled_outfits(self):
+        disabled = self.root / 'DISABLED_Alt'
+        disabled.mkdir()
+        disabled.joinpath('Mod.ini').write_text('[KeySkin]\nkey = Ctrl Alt Shift F11\n')
+        own = self.root / 'Outfits.ini'
+        own.write_text('[KeyOutfits]\nkey = Ctrl Alt Shift F9\n')
+        inventory = HOTKEYS.scan_hotkeys(self.root, exclude=(own,))
+        self.assertEqual(HOTKEYS.select_hotkey(self.root, bindings=inventory), 'ctrl alt shift VK_F9')
