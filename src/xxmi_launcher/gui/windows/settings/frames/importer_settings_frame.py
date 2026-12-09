@@ -252,6 +252,21 @@ class ModelImporterSettingsFrame(SettingsContentFrame):
                 ),
 
                 SettingsSection(
+                    label_text=L('zzmi_mod_download_section', 'Mod downloads'),
+                    options=(SettingsOption(
+                        label_text=L('zzmi_mod_download_label', 'Download folder'),
+                        widget=OptionWidget.INPUT_STR,
+                        value_variable='Vars.Active.Importer.mod_download_folder',
+                        input_button_text=L('settings_browse_path_button', 'Browse...'),
+                        input_button_command=self.choose_mod_download_folder,
+                        load_if=Condition(predicate=lambda: Config.Launcher.active_importer == 'ZZMI'),
+                        tooltip=L('zzmi_mod_download_tooltip',
+                            'Choose a folder for trusted ZZMI mod ZIPs. The launcher installs completed ZIPs '
+                            'while open. Clear the field to stop watching.'),
+                    ),),
+                ),
+
+                SettingsSection(
                     label_text=L('mod_backup_section', 'Mod backups'),
                     options=(
                         SettingsOption(
@@ -552,6 +567,12 @@ class ModelImporterSettingsFrame(SettingsContentFrame):
     @staticmethod
     def manage_xxmi_dll_config() -> bool:
         return Vars.Active.Migoto.manage_xxmi_dll_config.get()
+
+    @staticmethod
+    def choose_mod_download_folder():
+        folder = filedialog.askdirectory(initialdir=Vars.Active.Importer.mod_download_folder.get())
+        if folder:
+            Vars.Active.Importer.mod_download_folder.set(folder)
 
     @staticmethod
     def change_importer_folder():

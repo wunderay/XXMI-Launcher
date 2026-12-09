@@ -314,6 +314,17 @@ class GameLauncher:
                     xxmi_dll_version=xxmi_dll_version,
                 )
 
+            if Config.Launcher.active_importer == 'ZZMI':
+                from core.mod_state_snapshot import SnapshotError
+                from core.zzmi_mod_inbox import sync_installed_lods
+                try:
+                    sync_installed_lods(
+                        Config.Active.Importer.importer_path,
+                        lambda: self.model_importer.get_lod_game_version(game_exe_path),
+                    )
+                except (OSError, SnapshotError) as error:
+                    log.warning('Could not check generated ZZMI LODs: %s', error)
+
             # Optimize ini files in Mods and ShaderFixes folders
             Events.Fire(Events.ModelImporter.OptimizeMods())
 

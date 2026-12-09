@@ -233,15 +233,16 @@ class ModelImporterPackage(Package):
                                'Specified game installation folder is not found!'))
         return game_path
 
-    def validate_game_exe_path(self, game_path: Path) -> Path:
-        for game_exe_name in (Config.Active.Importer.process_exe_names or Config.Active.Importer.game_exe_names):
+    def validate_game_exe_path(self, game_path: Path, importer: ModelImporterConfig | None = None) -> Path:
+        importer = importer or Config.Active.Importer
+        for game_exe_name in (importer.process_exe_names or importer.game_exe_names):
             # Search game exe directly in game path.
             game_exe_path = game_path / game_exe_name
             if game_exe_path.is_file():
                 return game_exe_path
 
             # Search game exe in known subfolder(s).
-            for process_exe_rel_path in Config.Active.Importer.process_exe_rel_paths:
+            for process_exe_rel_path in importer.process_exe_rel_paths:
                 game_exe_path = game_path / process_exe_rel_path / game_exe_name
                 if game_exe_path.is_file():
                     return game_exe_path
@@ -258,7 +259,7 @@ class ModelImporterPackage(Package):
                     exe_name=game_exe_name,
                 ))
 
-        raise ValueError(L('error_game_exe_not_found', 'Game executable {exe_name} not found!').format(exe_name=' / '.join(Config.Active.Importer.game_exe_names)))
+        raise ValueError(L('error_game_exe_not_found', 'Game executable {exe_name} not found!').format(exe_name=' / '.join(importer.game_exe_names)))
 
     def load(self):
         self.subscribe(Events.ModelImporter.ValidateGameFolder, lambda event: self.validate_game_folder(event))

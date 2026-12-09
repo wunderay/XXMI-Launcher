@@ -32,6 +32,7 @@ class ZZMIConfig(ModelImporterConfig):
     game_folder_children: list[str] = field(default_factory=lambda: ['ZenlessZoneZero_Data'])
     game_process_exe: str = "ZenlessZoneZero.exe"
     importer_folder: str = 'ZZMI/'
+    mod_download_folder: str = ''
     launch_options: str = ''
     xxmi_dll_inject_mode: InjectMode = InjectMode.HOOK
     d3dx_ini: dict[str, dict[str, dict[str, Any]]] = field(default_factory=lambda: {
@@ -109,6 +110,17 @@ class ZZMIPackage(ModelImporterPackage):
             return str(Version(Config.Importers.ZZMI.Importer.importer_path / 'Core' / 'ZZMI' / 'main.ini'))
         except Exception as e:
             return ''
+
+    def get_lod_game_version(self, executable: Path | None = None) -> str | None:
+        settings = Config.Importers.ZZMI.Importer
+        try:
+            if executable is None:
+                game_path = self.validate_game_path(settings.game_folder)
+                executable = self.validate_game_exe_path(game_path, importer=settings)
+            return self.get_file_version(executable)
+        except Exception as error:
+            log.debug('Could not read ZZMI game executable version: %s', error)
+            return None
 
     def override_launch_context(
         self,

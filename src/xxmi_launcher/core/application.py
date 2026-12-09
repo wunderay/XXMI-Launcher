@@ -51,6 +51,8 @@ class Application:
         # A whole-folder snapshot must finish preparing before the GUI exits.
         self._mod_state_pending = False
         self._mod_state_results = Queue()
+        self._zzmi_inbox = None
+        self._zzmi_inbox_running = False
 
         # Load config json
         config_error = None
@@ -218,6 +220,7 @@ class Application:
             lambda event: self.handle_mod_state('restore'))
 
         self.gui.after(100, self.run_as_thread, self.auto_update)
+        self.gui.after(2000, self._check_zzmi_downloads)
 
         if open_settings:
             Events.Fire(Events.Application.OpenSettings())
@@ -229,6 +232,40 @@ class Application:
         logging.debug('Core ready!')
 
         self.gui.open()
+
+    def _check_zzmi_downloads(self):
+        if self.shutting_down:
+            return
+        self.gui.after(2000, self._check_zzmi_downloads)
+        settings = Config.Importers.ZZMI.Importer
+        folder = settings.mod_download_folder.strip()
+        if not folder:
+            self._zzmi_inbox = None
+            return
+        if self._zzmi_inbox_running or self._mod_state_pending or self.is_locked or self.package_manager.update_running:
+            return
+        inbox, importer = Path(folder), settings.importer_path
+        if self._zzmi_inbox is None or (inbox, importer) != (self._zzmi_inbox.inbox, self._zzmi_inbox.importer):
+            from core.zzmi_mod_inbox import ZZMIInbox
+            self._zzmi_inbox = ZZMIInbox(inbox, importer)
+        self._zzmi_inbox_running = True
+        self.run_as_thread(self._import_zzmi_downloads, self._zzmi_inbox)
+
+    def _import_zzmi_downloads(self, inbox):
+        from core.mod_prefetch import background_io
+
+        def current():
+            settings = Config.Importers.ZZMI.Importer
+            return (not self.shutting_down and not self.is_locked and not self._mod_state_pending
+                    and not self.package_manager.update_running and inbox is self._zzmi_inbox
+                    and Path(settings.mod_download_folder.strip()) == inbox.inbox
+                    and settings.importer_path == inbox.importer)
+
+        try:
+            with background_io():
+                inbox.poll(current, self.package_manager.get_package('ZZMI').get_lod_game_version)
+        finally:
+            self._zzmi_inbox_running = False
 
     def handle_update(self, event: Events.Application.Update):
         if self._mod_state_pending:

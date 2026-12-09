@@ -17,6 +17,7 @@ import fnmatch
 import logging
 import threading
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -209,6 +210,16 @@ def _leave_background_mode():
         kernel32.SetThreadPriority(kernel32.GetCurrentThread(), THREAD_MODE_BACKGROUND_END)
 
 
+@contextmanager
+def background_io():
+    """Lower this worker's CPU and I/O priority while it handles mod files."""
+    _enter_background_mode()
+    try:
+        yield
+    finally:
+        _leave_background_mode()
+
+
 def prefetch_files(paths, budget: int, stop: threading.Event | None = None) -> PrefetchStats:
     """Read files (any iterable, consumed lazily) in order until done, stopped or the budget
     is used up; collection behind a generator ends at the same point."""
@@ -284,21 +295,16 @@ class ModPrefetcher:
 
     def _run(self):
         try:
-            _enter_background_mode()
-            budget = memory_budget() if self.budget is None else self.budget
-            if budget <= 0:
-                log.debug('Mod prefetch skipped: no memory budget')
-                return
-            if self.stop_event.is_set():
-                return
-            paths = iter_mod_files(self.d3dx_ini_path, self.stop_event)
-            self.stats = prefetch_files(paths, budget, self.stop_event)
-            log.debug(f'Mod prefetch: {self.stats.files} files, {self.stats.bytes / 1e6:.1f} MB in '
-                      f'{self.stats.seconds:.2f}s (skipped {self.stats.skipped_files}, completed={self.stats.completed})')
+            with background_io():
+                budget = memory_budget() if self.budget is None else self.budget
+                if budget <= 0:
+                    log.debug('Mod prefetch skipped: no memory budget')
+                    return
+                if self.stop_event.is_set():
+                    return
+                paths = iter_mod_files(self.d3dx_ini_path, self.stop_event)
+                self.stats = prefetch_files(paths, budget, self.stop_event)
+                log.debug(f'Mod prefetch: {self.stats.files} files, {self.stats.bytes / 1e6:.1f} MB in '
+                          f'{self.stats.seconds:.2f}s (skipped {self.stats.skipped_files}, completed={self.stats.completed})')
         except Exception:
             log.exception('Mod prefetch failed')
-        finally:
-            try:
-                _leave_background_mode()
-            except Exception:
-                pass
