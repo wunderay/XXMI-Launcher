@@ -1,5 +1,9 @@
 # XXMI-Launcher
 
+- When working alongside Avalon, follow its branch, commit, decision-log, and
+  roster rules. This checkout remains the standalone XXMI fork.
+- Keep the project work and validation status in `agents/STATUS.md`.
+
 - The launcher is Windows-only; the GUI cannot run on Linux.
 - Fast check (Linux, needs `pip install cryptography psutil pillow==13.0.0`):
   `PYTHONPATH=src/xxmi_launcher python3 -m unittest discover -s tests -q`
