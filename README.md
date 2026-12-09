@@ -22,7 +22,7 @@
 - **Automatic Updates** — Always keeps XXMI instances and itself up-to date
 - **Safe to Use** — Verifies authenticity of XXMI libraries and own downloads
 - **ZZMI Mod Downloads** — Save mod ZIPs to a watched folder and let the launcher install them into ZZMI. See the [download inbox guide](docs/zzmi-mod-inbox.md).
-- **ZZMI Outfit Tools** — Build [curated texture profiles](docs/zzmi-skins.md), apply [verified distance mappings](docs/zzmi-lod.md), and inspect the rendered result with the [capture viewer](docs/zzmi-viewer.md).
+- **ZZMI Outfit Tools** — Build [character outfit profiles](docs/zzmi-skins.md), apply [verified distance mappings](docs/zzmi-lod.md), and inspect mod geometry and textures in the [offline mesh viewer](docs/zzmi-viewer.md).
 - **ZZMI Frame Recording** — Collect frame timings automatically during gameplay with [PresentMon](docs/zzmi-performance.md).
 - **Mod Backups** — Back up and restore ZZZ mods with their saved choices and original folder layout from **Settings → ZZMI → Mod backups**. See the [backup guide](docs/mod-backups.md) for the full-folder scope and recovery details.
 
