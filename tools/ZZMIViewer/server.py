@@ -1,175 +1,128 @@
-"""MCP viewer for the active Zenless Zone Zero window and saved captures."""
+"""Opt-in MCP server for offline previews of user-supplied ZZMI meshes."""
 
 import argparse
 import base64
-from io import BytesIO
 import json
-import os
 from pathlib import Path
 import stat
 import sys
+from time import perf_counter_ns
+
+from geometry import assets_current, inspect_geometry, load_mesh
+from render import Renderer
+from texture import load_texture
 
 
 PROTOCOL_VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 ENABLE_FILE = '.zzmi-viewer-enabled'
-MAX_IMAGE_BYTES = 12 * 1024 * 1024
-FORMATS = {
-    '.png': ('image/png', b'\x89PNG\r\n\x1a\n'),
-    '.jpg': ('image/jpeg', b'\xff\xd8\xff'),
-    '.jpeg': ('image/jpeg', b'\xff\xd8\xff'),
+MESH_FIELDS = {
+    'source': {'type': 'string', 'description': 'Root-relative FMT or ZZMI INI path.'},
+    'position_resource': {'type': 'string', 'description': 'Explicit INI position resource section.'},
+    'index_resource': {'type': 'string', 'description': 'Explicit INI index resource section.'},
+    'uv_resource': {'type': 'string', 'description': 'Explicit INI TEXCOORD0 buffer resource.'},
+    'uv_format': {'type': 'string', 'enum': ['R32G32_FLOAT', 'R16G16_FLOAT']},
+    'uv_offset': {'type': 'integer', 'minimum': 0, 'description': 'Byte offset of TEXCOORD0 in the INI UV stream.'},
+}
+CAMERA_FIELDS = {
+    'size': {'type': 'integer', 'minimum': 128, 'maximum': 1024, 'default': 512},
+    'yaw': {'type': 'number', 'minimum': -360, 'maximum': 360, 'default': 20},
+    'pitch': {'type': 'number', 'minimum': -89, 'maximum': 89, 'default': 12},
+    'texture': {'type': 'string', 'description': 'Optional root-relative base-color DDS or PNG path.'},
 }
 TOOLS = [
     {
-        'name': 'capture_game',
-        'description': 'Read the current frame of a foreground Zenless Zone Zero window on Windows.',
-        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+        'name': 'inspect_mesh',
+        'description': 'Discover local INI resources or validate mesh buffers and report counts and indexed bounds.',
+        'inputSchema': {'type': 'object', 'properties': MESH_FIELDS, 'required': ['source'],
+                        'additionalProperties': False},
     },
     {
-        'name': 'list_captures',
-        'description': 'List PNG and JPEG screenshots supplied for Zenless Zone Zero skin evaluation.',
-        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
-    },
-    {
-        'name': 'view_captures',
-        'description': 'View one or two game screenshots in order, for example to compare camera distances.',
-        'inputSchema': {
-            'type': 'object',
-            'properties': {'names': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1, 'maxItems': 2}},
-            'required': ['names'],
-            'additionalProperties': False,
-        },
+        'name': 'render_mesh',
+        'description': 'Return a PNG of an offline ZZMI mesh with neutral lighting, without running the game.',
+        'inputSchema': {'type': 'object', 'properties': {**MESH_FIELDS, **CAMERA_FIELDS}, 'required': ['source'],
+                        'additionalProperties': False},
     },
 ]
-
-
-def is_regular(info):
-    return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-            and not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-
-
-def valid_capture_name(name):
-    return (isinstance(name, str) and bool(name) and not any(char in name for char in '/\\:\0')
-            and Path(name).suffix.lower() in FORMATS)
 
 
 def message(text):
     return {'type': 'text', 'text': text}
 
 
-def capture_game_frame():
-    if sys.platform != 'win32':
-        raise ValueError('Live window capture requires Windows.')
-    try:
-        import psutil
-        import pywintypes
-        import win32gui
-        import win32process
-        from PIL import ImageGrab
-    except ImportError as error:
-        raise ValueError('Use the launcher’s Windows Python dependencies for live window capture.') from error
-
-    def foreground_game():
-        window = win32gui.GetForegroundWindow()
-        if not window:
-            return None
-        try:
-            _, pid = win32process.GetWindowThreadProcessId(window)
-            executable = Path(psutil.Process(pid).exe()).name.casefold()
-        except (OSError, psutil.Error, pywintypes.error):
-            return None
-        if executable in {'zenlesszonezero.exe', 'zenlesszonezerobeta.exe'}:
-            return window, pid
-        return None
-
-    target = foreground_game()
-    if target is None:
-        raise ValueError('Zenless Zone Zero must be the foreground window.')
-    buffer = BytesIO()
-    try:
-        with ImageGrab.grab(window=target[0]) as frame:
-            if frame.getbbox() is None:
-                raise ValueError('Capture was blank. Try running the game in borderless window mode.')
-            frame.thumbnail((2560, 1440))
-            frame.save(buffer, format='PNG')
-    except OSError as error:
-        raise ValueError('Windows could not capture the game window.') from error
-    if foreground_game() != target:
-        raise ValueError('The foreground game window changed during capture.')
-    if buffer.tell() > MAX_IMAGE_BYTES:
-        raise ValueError('Captured frame exceeds the image size limit.')
-    return {'type': 'image', 'mimeType': 'image/png', 'data': base64.b64encode(buffer.getvalue()).decode('ascii')}
-
-
-class CaptureViewer:
+class MeshViewer:
     def __init__(self, directory):
         self.directory = directory
+        self.renderer = None
+        self.asset = None
 
     def enabled(self):
         try:
-            return is_regular((self.directory / ENABLE_FILE).lstat())
+            info = (self.directory / ENABLE_FILE).lstat()
         except OSError:
             return False
+        return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                and not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
-    def list_captures(self):
-        names = []
-        for path in self.directory.iterdir():
-            if not valid_capture_name(path.name):
-                continue
-            try:
-                info = path.lstat()
-            except FileNotFoundError:
-                continue
-            if is_regular(info) and 0 < info.st_size <= MAX_IMAGE_BYTES:
-                names.append(path.name)
-        return [message(json.dumps(sorted(names), ensure_ascii=True))]
+    def require_enabled(self):
+        if not self.enabled():
+            self.asset = None
+            if self.renderer is not None:
+                self.renderer.release_assets()
+            raise ValueError('The ZZMI mesh viewer is disabled.')
 
-    def view_capture(self, name):
-        path = self.directory / name
-        try:
-            info = path.lstat()
-            if not is_regular(info) or not 0 < info.st_size <= MAX_IMAGE_BYTES:
-                raise ValueError('Each capture must be a regular PNG or JPEG file up to 12 MiB.')
-            flags = getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
-            with open(path, 'rb', opener=lambda file, mode: os.open(file, mode | flags)) as capture:
-                opened_info = os.fstat(capture.fileno())
-                if not is_regular(opened_info) or not os.path.samestat(opened_info, info):
-                    raise ValueError('The capture changed. Try again after saving it.')
-                contents = capture.read(MAX_IMAGE_BYTES + 1)
-                if capture.tell() != info.st_size or os.fstat(capture.fileno()).st_mtime_ns != info.st_mtime_ns:
-                    raise ValueError('The capture changed. Try again after saving it.')
-        except OSError:
-            raise ValueError('The requested capture is unavailable.') from None
-        mime_type, signature = FORMATS[path.suffix.lower()]
-        if not contents.startswith(signature):
-            raise ValueError('The capture does not match its PNG or JPEG extension.')
-        return [message(name), {
-            'type': 'image', 'mimeType': mime_type, 'data': base64.b64encode(contents).decode('ascii'),
-        }]
+    def mesh_and_texture(self, source, resources, texture_path):
+        selection = source, resources, texture_path
+        if self.asset is not None:
+            previous, mesh, texture, versions = self.asset
+            if selection == previous and assets_current(self.directory, versions):
+                return mesh, texture
+            self.asset = None
+            if self.renderer is not None:
+                self.renderer.release_assets()
+        versions = {}
+        mesh = load_mesh(self.directory, source, versions=versions, **resources)
+        texture = load_texture(self.directory, texture_path, versions=versions) if texture_path is not None else None
+        self.asset = selection, mesh, texture, versions
+        return mesh, texture
 
     def call(self, params):
         try:
-            if not self.enabled():
-                raise ValueError('The ZZMI capture viewer is disabled.')
-            name = params.get('name')
-            args = params.get('arguments', {})
-            if name == 'capture_game' and args == {}:
-                content = [capture_game_frame()]
-            elif name == 'list_captures' and args == {}:
-                content = self.list_captures()
-            elif name == 'view_captures' and isinstance(args, dict) and args.keys() == {'names'}:
-                names = args['names']
-                if not isinstance(names, list) or not 1 <= len(names) <= 2 or not all(map(valid_capture_name, names)):
-                    raise ValueError('Supply one or two PNG or JPEG filenames from list_captures.')
-                content = [item for capture in names for item in self.view_capture(capture)]
+            self.require_enabled()
+            name, args = params.get('name'), params.get('arguments', {})
+            if not isinstance(args, dict) or not isinstance(args.get('source'), str):
+                raise ValueError('Provide a root-relative mesh source.')
+            source = args['source']
+            resources = {key: args[key] for key in MESH_FIELDS if key in args and key != 'source'}
+            if name == 'inspect_mesh' and args.keys() <= MESH_FIELDS.keys():
+                information = inspect_geometry(self.directory, source, **resources)
+                content = [message(json.dumps(information))]
+            elif name == 'render_mesh' and args.keys() <= (MESH_FIELDS.keys() | CAMERA_FIELDS.keys()):
+                camera = {key: args[key] for key in CAMERA_FIELDS if key in args and key != 'texture'}
+                if 'texture' in args and not isinstance(args['texture'], str):
+                    raise ValueError('Select a local DDS or PNG base-color texture.')
+                started = perf_counter_ns()
+                previous = self.asset
+                mesh, texture = self.mesh_and_texture(source, resources, args.get('texture'))
+                if self.renderer is None:
+                    self.renderer = Renderer()
+                pixels = self.renderer.render(mesh, texture=texture, **camera)
+                information = {
+                    **mesh.describe(), 'renderer': self.renderer.device,
+                    'material': 'lit base color' if texture is not None else 'solid geometry preview',
+                    'cache_hit': self.asset is previous, 'render_ms': round((perf_counter_ns() - started) / 1e6, 2),
+                }
+                content = [
+                    message(json.dumps(information)),
+                    {'type': 'image', 'mimeType': 'image/png', 'data': base64.b64encode(pixels).decode('ascii')},
+                ]
             else:
                 raise ValueError('Unknown tool or invalid arguments.')
-            if not self.enabled():
-                raise ValueError('The ZZMI capture viewer is disabled.')
+            self.require_enabled()
             return {'content': content}
         except OSError:
-            return {'content': [message('The capture directory is unavailable.')], 'isError': True}
-        except ValueError as exc:
-            return {'content': [message(str(exc))], 'isError': True}
+            return {'content': [message('A required local mesh file is unavailable.')], 'isError': True}
+        except ValueError as error:
+            return {'content': [message(str(error))], 'isError': True}
 
 
 def dispatch(viewer, request):
@@ -186,7 +139,7 @@ def dispatch(viewer, request):
         return {'result': {
             'protocolVersion': version if version in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
             'capabilities': {'tools': {}},
-            'serverInfo': {'name': 'zzmi-capture-viewer', 'version': '1.0.0'},
+            'serverInfo': {'name': 'zzmi-mesh-viewer', 'version': '2.0.0'},
         }}
     if method == 'ping':
         return {'result': {}}
@@ -199,11 +152,11 @@ def dispatch(viewer, request):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--captures-dir', type=Path, required=True, help='Dedicated directory of game captures')
-    directory = parser.parse_args().captures_dir.resolve()
+    parser.add_argument('--assets-dir', type=Path, required=True, help='Dedicated directory of local mesh assets')
+    directory = parser.parse_args().assets_dir.resolve()
     if not directory.is_dir():
-        parser.error('--captures-dir must be an existing directory')
-    viewer = CaptureViewer(directory)
+        parser.error('--assets-dir must be an existing directory')
+    viewer = MeshViewer(directory)
     for line in sys.stdin.buffer:
         try:
             request = json.loads(line.decode('utf-8'))
