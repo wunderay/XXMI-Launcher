@@ -14,23 +14,28 @@ TEXTURE_FORMATS = {'.dds': 'DDS', '.png': 'PNG', '.jpg': 'JPEG', '.jpeg': 'JPEG'
 
 
 @dataclass(frozen=True)
-class BC7Texture:
+class BPTCTexture:
+    """A complete DX10 2D mip chain of 16-byte, 4 x 4 BPTC blocks."""
     size: tuple
-    srgb: bool
+    dxgi_format: int
     data: bytes
     levels: tuple
+
+    @property
+    def srgb(self):
+        return self.dxgi_format == 99
 
     @classmethod
     def from_dds(cls, data):
         if len(data) < 148 or data[:4] != b'DDS ' or data[84:88] != b'DX10':
             return None
         fmt, dimension, flags, layers = struct.unpack_from('<4I', data, 128)
-        if fmt not in (98, 99) or dimension != 3 or flags or layers != 1:
+        if fmt not in cls.formats or dimension != 3 or flags or layers != 1:
             return None
         height, width = struct.unpack_from('<II', data, 12)
         mips = max(1, struct.unpack_from('<I', data, 28)[0])
         if not (0 < width <= 8192 and 0 < height <= 8192 and mips <= max(width, height).bit_length()):
-            raise ValueError('Invalid BC7 texture dimensions or mip count.')
+            raise ValueError('Invalid BPTC texture dimensions or mip count.')
         levels = []
         offset = 148
         for i in range(mips):
@@ -39,8 +44,16 @@ class BC7Texture:
             levels.append((w, h, offset, end - offset))
             offset = end
         if offset != len(data):
-            raise ValueError('BC7 payload length does not match its declared mip chain.')
-        return cls((width, height), fmt == 99, data, tuple(levels))
+            raise ValueError('BPTC payload length does not match its declared mip chain.')
+        return cls((width, height), fmt, data, tuple(levels))
+
+
+class BC7Texture(BPTCTexture):
+    formats = (98, 99)  # DXGI_FORMAT_BC7_UNORM, BC7_UNORM_SRGB
+
+
+class BC6HTexture(BPTCTexture):
+    formats = (95, 96)  # DXGI_FORMAT_BC6H_UF16, BC6H_SF16
 
 
 def load_texture(root: Path, source: str, *, versions=None, native_bc7=False):
@@ -57,7 +70,9 @@ def load_texture(root: Path, source: str, *, versions=None, native_bc7=False):
     limit = 128 * 1024 * 1024 if dds else MAX_TEXTURE_BYTES
     contents = read_asset(root, source, TEXTURE_FORMATS, limit, versions)
     if dds and native_bc7:
-        compressed = BC7Texture.from_dds(contents)
+        # BC6H and BC7 share the driver's BPTC capability. Do not quantize
+        # authored half-float lighting and material channels to RGBA8.
+        compressed = BC7Texture.from_dds(contents) or BC6HTexture.from_dds(contents)
         if compressed is not None:
             return compressed
     try:

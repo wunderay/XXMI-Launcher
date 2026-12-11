@@ -50,6 +50,20 @@ MATERIAL_FIELDS = {
 PART_FIELDS = {**MESH_FIELDS, **MATERIAL_FIELDS}
 TOOLS = [
     {
+        'name': 'list_profiles',
+        'description': 'List prepared profiles with available stock and mod views. Supply a profile for its cycle controls.',
+        'inputSchema': {'type': 'object', 'properties': {'profile': {'type': 'string'}}, 'additionalProperties': False},
+    },
+    {
+        'name': 'render_selection',
+        'description': 'Switch the offline viewer to an outfit and return its complete PNG, upload counts and elapsed time.',
+        'inputSchema': {'type': 'object', 'properties': {
+            'profile': {'type': 'string'}, 'view': {'enum': ['stock', 'mod']},
+            'options': {'type': 'object', 'additionalProperties': {'type': 'number'}},
+            'size': CAMERA_FIELDS['size'], 'yaw': {**CAMERA_FIELDS['yaw'], 'default': 12}},
+            'required': ['profile', 'view'], 'additionalProperties': False},
+    },
+    {
         'name': 'diagnose_mods',
         'description': 'Validate prepared mod draws, geometry, declared files and textures. Omit mod to check every profile.',
         'inputSchema': {'type': 'object', 'properties': {'mod': {'type': 'string'}}, 'additionalProperties': False},
@@ -98,6 +112,7 @@ class MeshViewer:
         self.renderer = None
         self.asset = None
         self.material_cache = None
+        self.switcher = None
 
     def enabled(self):
         if self.single_render:
@@ -111,6 +126,8 @@ class MeshViewer:
 
     def require_enabled(self):
         if not self.enabled():
+            if self.switcher is not None:
+                self.switcher.frames.clear()
             self.asset = None
             self.material_cache = None
             if self.renderer is not None:
@@ -190,6 +207,8 @@ class MeshViewer:
         try:
             self.require_enabled()
             name, args = params.get('name'), params.get('arguments', {})
+            if name in ('list_profiles', 'render_selection'):
+                return self.selection_tool(name, args)
             if name == 'diagnose_mods':
                 if not isinstance(args, dict) or args.keys() - {'mod'}:
                     raise ValueError('Specify an optional mod profile name.')
@@ -236,6 +255,48 @@ class MeshViewer:
         except ValueError as error:
             return {'content': [message(str(error))], 'isError': True}
 
+    def selection_tool(self, name, args):
+        from switcher import Switcher, describe_control, measure_selection
+
+        if not isinstance(args, dict):
+            raise ValueError('Specify a JSON object of tool arguments.')
+        if self.switcher is None:
+            self.switcher = Switcher(self)
+        switcher = self.switcher
+        label = args.get('profile')
+        if 'profile' in args and (not isinstance(label, str) or label not in self.profiles):
+            raise ValueError('Unknown prepared profile.')
+        if name == 'list_profiles':
+            if args.keys() - {'profile'}:
+                raise ValueError('Specify only an optional profile.')
+            profiles = []
+            for key in ([label] if label is not None else switcher.labels):
+                item = {'profile': key, 'model': switcher.model_id(key),
+                        'stock': switcher.has_stock(key), 'mod': switcher.has_mod(key)}
+                if label is not None:
+                    item['controls'] = [describe_control(option) for option in switcher.options(key)]
+                profiles.append(item)
+            content = [message(json.dumps({'profiles': profiles}))]
+        else:
+            view = args.get('view')
+            size, yaw, options = args.get('size', 512), args.get('yaw', 12), args.get('options', {})
+            if (args.keys() - {'profile', 'view', 'size', 'yaw', 'options'} or label is None
+                    or view not in ('stock', 'mod')):
+                raise ValueError('Select an available profile and a stock or mod view.')
+            if view == 'mod' and not switcher.has_mod(label):
+                raise ValueError('This profile only has a stock view.')
+            if (type(size) is not int or not 128 <= size <= 1024 or type(yaw) not in (int, float)
+                    or not -360 <= yaw <= 360):
+                raise ValueError('Size must be 128 to 1024 and yaw must be -360 to 360.')
+            if not isinstance(options, dict) or any(type(v) not in (int, float) or
+                    not -sys.float_info.max <= v <= sys.float_info.max for v in options.values()):
+                raise ValueError('Use finite numeric values for outfit controls.')
+            png, record = measure_selection(switcher, label, view == 'stock', size, yaw, options)
+            content = [message(json.dumps(record)),
+                       {'type': 'image', 'mimeType': 'image/png', 'data': base64.b64encode(png).decode('ascii')}]
+        self.require_enabled()
+        return {'content': content}
+
     def diagnostics(self, name=None):
         from diagnostics import diagnose
         if not self.profiles:
@@ -275,6 +336,8 @@ class MeshViewer:
         if not isinstance(parts, list) or not 1 <= len(parts) <= 256:
             raise ValueError('Select between one and 256 outfit draws.')
         bounds, draws, axes = [], [], set()
+        geometry_start = perf_counter_ns()
+        triangles = 0
         # First read just geometry to frame the outfit. Stream the material sets through
         # the second pass so large 4K maps from every part never accumulate in memory.
         for part in parts:
@@ -289,6 +352,7 @@ class MeshViewer:
             mesh = load_mesh(folder, local, versions=versions, **resources)
             axes.add(mesh.up_axis)
             bounds.append((mesh.minimum, mesh.maximum))
+            triangles += mesh.indices.size // 3
             mesh_bytes = sum(array.nbytes for array in
                              (mesh.indices, mesh.positions, mesh.uv, mesh.normals, mesh.tangents)
                              if array is not None)
@@ -298,8 +362,13 @@ class MeshViewer:
             draws.append((part['source'], resources, maps, versions, retained))
         if len(axes) > 1 and 'up_axis' not in camera:
             raise ValueError('Specify a common up_axis for mixed source layouts in the same coordinate system.')
+        geometry_ns = perf_counter_ns() - geometry_start
+        preparation_ns = 0
+
         def loaded():
+            nonlocal preparation_ns
             for source, resources, maps, versions, retained in draws:
+                prepare_start = perf_counter_ns()
                 if checkpoint is not None:
                     checkpoint()
                 self.require_enabled()
@@ -311,11 +380,18 @@ class MeshViewer:
                     for path, version in self.asset[3].items():
                         if versions_out.setdefault(path, version) != version:
                             raise ValueError('An outfit asset changed while rendering.')
+                preparation_ns += perf_counter_ns() - prepare_start
                 yield mesh, material, maps.get('alpha_cutoff', 0)
         low = tuple(min(b[0][i] for b in bounds) for i in range(3))
         high = tuple(max(b[1][i] for b in bounds) for i in range(3))
+        render_start = perf_counter_ns()
         pixels = self.renderer.render_parts(loaded(), low, high, axes.pop(), **camera)
-        return pixels, {'draws': len(draws), 'bounds': [list(map(float, low)), list(map(float, high))]}
+        render_ns = perf_counter_ns() - render_start - preparation_ns
+        return pixels, {'draws': len(draws), 'triangles': triangles,
+                        'bounds': [list(map(float, low)), list(map(float, high))],
+                        'frame_build_ms': {'geometry': round(geometry_ns / 1e6, 3),
+                                           'draw_asset_preparation': round(preparation_ns / 1e6, 3),
+                                           'render_readback_encode': round(render_ns / 1e6, 3)}}
 
 
 def dispatch(viewer, request):

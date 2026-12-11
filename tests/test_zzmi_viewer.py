@@ -171,7 +171,7 @@ class ZZMIViewerTests(unittest.TestCase):
         self.assertEqual([response['id'] for response in responses], [1, 2, 3])
         self.assertEqual(responses[0]['result']['protocolVersion'], '2025-06-18')
         self.assertEqual({tool['name'] for tool in responses[1]['result']['tools']},
-                         {'inspect_mesh', 'render_mesh', 'render_model', 'diagnose_mods'})
+                         {'inspect_mesh', 'render_mesh', 'render_model', 'diagnose_mods', 'list_profiles', 'render_selection'})
         self.assertEqual(json.loads(responses[2]['result']['content'][0]['text'])['index_candidates'], ['ResourceBodyIndex'])
         self.marker.unlink()
         self.assertTrue(self.ask('inspect_mesh', source='mod.ini')['isError'])
@@ -186,6 +186,25 @@ class ZZMIViewerTests(unittest.TestCase):
         except (NotImplementedError, OSError):
             return
         self.assertTrue(self.ask('inspect_mesh', source='link.ini')['isError'])
+
+    def test_agent_profile_selection_and_cache_revocation(self):
+        self.viewer.profiles = {'stand-in': {'model': 'actor', 'sources': [], 'parts': []}}
+        self.viewer.models = {'actor': {'complete': True, 'parts': [{'source': '@stock/face.fmt'}]}}
+        with patch.object(sys, 'path', [str(SERVER.parent), *sys.path]):
+            self.assertTrue(self.ask('list_profiles')['isError'])
+            self.marker.touch()
+            listing = self.ask('list_profiles', profile='stand-in')
+            self.assertEqual(json.loads(listing['content'][0]['text'])['profiles'], [
+                {'profile': 'stand-in', 'model': 'actor', 'stock': True, 'mod': False, 'controls': []}])
+            for args in ({'profile': 'other'}, {'profile': 'stand-in', 'view': 'mod'},
+                         {'profile': 'stand-in', 'view': 'stock', 'yaw': float('nan')},
+                         {'profile': 'stand-in', 'view': 'stock', 'size': True},
+                         {'profile': 'stand-in', 'view': 'stock', 'options': {'hair': []}}):
+                self.assertTrue(self.ask('render_selection', **args)['isError'])
+            self.viewer.switcher.frames['stale'] = b'previous frame'
+            self.marker.unlink()
+            self.assertTrue(self.ask('list_profiles')['isError'])
+            self.assertFalse(self.viewer.switcher.frames)
 
     def test_stock_scene_moves_with_selected_folders(self):
         import shutil

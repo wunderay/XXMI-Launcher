@@ -50,9 +50,11 @@ void main() {
         float region = floor(clamp(light_data.r, 0.0, 0.999) * 5.0) / 4.0;
         float threshold = mix(-0.21, 0.05, region) + (0.5 - detail.b) * 0.6;
         float band = smoothstep(threshold - 0.045, threshold + 0.045, lambert);
-        float metal = light_data.g;
-        float gloss = light_data.b;
-        float shine = max(metal, material.b);
+        // BC6H can encode values outside [0,1]. Bound the normalized controls
+        // after texture filtering so outliers cannot extrapolate the highlight.
+        float metal = clamp(light_data.g, 0.0, 1.0);
+        float gloss = clamp(light_data.b, 0.0, 1.0);
+        float shine = max(metal, clamp(material.b, 0.0, 1.0));
         vec3 H = unit_or(light_dir + toward_camera, toward_camera);
         float highlight = pow(max(dot(N, H), 0.0), mix(8.0, 100.0, gloss));
         vec3 highlight_color = mix(vec3(1.0), base.rgb, metal);

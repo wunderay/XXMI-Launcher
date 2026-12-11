@@ -1,7 +1,7 @@
 """Offline, read-only outfit selection for a prepared MeshViewer library."""
 from collections import OrderedDict, defaultdict
 from concurrent.futures import CancelledError, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from hashlib import sha256
 import re
 from threading import Event
@@ -175,7 +175,8 @@ class Switcher:
         if cached and viewer.current(cached[2]):
             self.frames.move_to_end(key)
             checkpoint()
-            return cached[0], dict(cached[1], cache_hit=True, render_ms=round((perf_counter()-started)*1000, 2))
+            return cached[0], dict(cached[1], cache_hit=True, frame_build_ms={},
+                                   render_ms=round((perf_counter()-started)*1000, 2))
         profile, model = viewer.profiles[label], self.model(label)
         versions = {}
         controls = ()
@@ -220,6 +221,21 @@ class Switcher:
         while len(self.frames) > 96 or sum(len(frame[0]) for frame in self.frames.values()) > 64 * 1024**2:
             self.frames.popitem(last=False)
         return pixels, info
+
+
+def describe_control(option):
+    return {**asdict(option), 'id': option.id}
+
+
+def measure_selection(switcher, label, stock, size, yaw, options):
+    viewer = switcher.viewer
+    before = getattr(viewer.renderer, 'upload_counts', {}).copy()
+    start = perf_counter()
+    png, info = switcher.render(label, stock=stock, size=size, yaw=yaw, options=options)
+    elapsed = (perf_counter() - start) * 1000
+    uploads = {key: count - before.get(key, 0) for key, count in viewer.renderer.upload_counts.items()}
+    return png, {**info, 'controls': [describe_control(option) for option in info['controls']],
+                 'gpu_uploads': uploads, 'complete_image_ms': round(elapsed, 3)}
 
 
 class LatestPreview:

@@ -1,20 +1,19 @@
 """Launch the offline viewer or measure a repeatable sequence of outfit switches."""
 import argparse
-from dataclasses import asdict
 from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
 import sys
 import math
-from time import perf_counter_ns
 
 from PIL import Image, ImageChops, ImageStat
 
 
 def run_route(args):
     from server import MeshViewer
-    from switcher import Switcher
+    from switcher import Switcher, measure_selection
+    from route_stats import summarize_route
 
     viewer = MeshViewer(args.assets_dir.resolve(), stock_dir=args.stock_dir.resolve(), single_render=True)
     switcher = Switcher(viewer)
@@ -42,18 +41,15 @@ def run_route(args):
             raise ValueError(f'Unknown switch step {step!r}. Use mod:PROFILE or stock:PROFILE.')
         if args.fresh:
             switcher.frames.clear()
-        before = getattr(viewer.renderer, 'upload_counts', {}).copy()
-        start = perf_counter_ns()
-        png, info = switcher.render(label, stock=kind == 'stock', size=args.size, yaw=args.yaw, options=options)
-        elapsed = (perf_counter_ns() - start) / 1e6
+        if kind == 'mod' and not switcher.has_mod(label):
+            raise ValueError(f'{label} only has a stock view.')
+        png, info = measure_selection(switcher, label, kind == 'stock', args.size, args.yaw, options)
         name = f'{index:03d}.png'
         with Image.open(BytesIO(png)) as image:
             rgb = image.convert('RGB')
         digest = sha256(rgb.tobytes()).hexdigest()
         state = (step, tuple(sorted(options.items())))
-        record = {**info, 'controls': [asdict(x) for x in info['controls']], 'step': step, 'options': options,
-                  'gpu_uploads': {k: v - before.get(k, 0) for k,v in viewer.renderer.upload_counts.items()},
-                  'complete_image_ms': round(elapsed, 3), 'pixel_sha256': digest,
+        record = {**info, 'step': step, 'options': options, 'pixel_sha256': digest,
                   'matches_previous_visit': previous[state] == digest if state in previous else None}
         previous[state] = digest
         if args.frames_dir:
@@ -69,7 +65,7 @@ def run_route(args):
         records.append(record)
     return {'metric': 'selection to complete PNG on the offline renderer',
             'frame_cache_enabled': not args.fresh, 'size': args.size, 'yaw': args.yaw,
-            'profiles': len(switcher.labels), 'steps': records}
+            'profiles': len(switcher.labels), 'summary': summarize_route(records, 1000 / 60), 'steps': records}
 
 
 def main():

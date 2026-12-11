@@ -3,6 +3,7 @@ import sys
 import tempfile
 import struct
 import unittest
+from importlib.util import find_spec
 from unittest.mock import patch
 
 
@@ -10,6 +11,67 @@ VIEWER = Path(__file__).resolve().parents[1] / 'tools' / 'ZZMIViewer'
 
 
 class ZZMIViewerTextureTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'win32' and find_spec('moderngl'), 'Native OpenGL upload requires Windows')
+    def test_native_bc6h_gpu_round_trip(self):
+        import ctypes
+        from render import Renderer
+        from texture import BC6HTexture
+
+        try:
+            renderer = Renderer()
+        except ValueError as error:
+            self.skipTest(str(error))
+        self.addCleanup(renderer.context.release)
+        self.addCleanup(renderer.release_assets)
+        if not renderer.bc7_upload:
+            self.skipTest('This driver does not expose BPTC uploads.')
+        gl = ctypes.WinDLL('opengl32')
+        gl.wglGetProcAddress.restype = ctypes.c_void_p
+        address = gl.wglGetProcAddress(b'glGetCompressedTexImage')
+        if address in (None, 1, 2, 3, ctypes.c_void_p(-1).value):
+            self.skipTest('This driver does not expose compressed texture readback.')
+        readback = ctypes.WINFUNCTYPE(None, ctypes.c_uint, ctypes.c_int, ctypes.c_void_p)(address)
+        for dxgi, expected in [(95, 0x8E8F), (96, 0x8E8E)]:
+            image = BC6HTexture((8, 4), dxgi, bytes(range(48)), ((8, 4, 0, 32), (4, 2, 32, 16)))
+            renderer._upload_material({'light_map': image})
+            renderer.samplers[2].use(0)
+            for level, (_, _, offset, size) in enumerate(image.levels):
+                internal = ctypes.c_int()
+                gl.glGetTexLevelParameteriv(0x0DE1, level, 0x1003, ctypes.byref(internal))
+                self.assertEqual(internal.value, expected)
+                retrieved = ctypes.create_string_buffer(size)
+                readback(0x0DE1, level, retrieved)
+                self.assertEqual(gl.glGetError(), 0)
+                self.assertEqual(retrieved.raw, image.data[offset:offset + size])
+        self.assertEqual(renderer.upload_counts['native_bc6h_textures'], 2)
+        self.assertEqual(renderer.upload_counts['native_bc7_textures'], 0)
+
+    def test_native_bc6h_preserves_signedness_blocks_and_mip_offsets(self):
+        from texture import BC6HTexture, BC7Texture
+        from render import BPTC_FORMATS
+
+        header = bytearray(148)
+        header[:4] = b'DDS '
+        header[84:88] = b'DX10'
+        struct.pack_into('<II', header, 12, 5, 7)
+        struct.pack_into('<I', header, 28, 2)
+        path = self.root / 'lighting.dds'
+        for fmt, expected in [(95, 0x8E8F), (96, 0x8E8E)]:
+            struct.pack_into('<5I', header, 128, fmt, 3, 0, 1, 0)
+            payload = bytes(header) + bytes(range(80))
+            path.write_bytes(payload)
+            self.assertIsNone(BC7Texture.from_dds(payload))
+            native = self.load_texture(self.root, path.name, native_bc7=True)
+            self.assertIsInstance(native, BC6HTexture)
+            self.assertEqual(BPTC_FORMATS[native.dxgi_format], expected)
+            self.assertFalse(native.srgb)
+            self.assertEqual(native.data, payload)
+            self.assertEqual(native.levels, ((7, 5, 148, 64), (3, 2, 212, 16)))
+            with self.assertRaisesRegex(ValueError, 'payload length'):
+                BC6HTexture.from_dds(payload[:-1])
+        struct.pack_into('<I', header, 140, 2)
+        self.assertIsNone(BC6HTexture.from_dds(header))
+
     def test_bc7_preserves_authored_mips_and_rejects_invalid_sizes(self):
         # A 7x5 BC7 base takes four 4x4 blocks; the 3x2 mip takes one.
         from texture import BC7Texture
@@ -38,8 +100,10 @@ class ZZMIViewerTextureTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        with patch.object(sys, 'path', [str(VIEWER), *sys.path]):
-            from texture import load_texture
+        modules = patch.object(sys, 'path', [str(VIEWER), *sys.path])
+        modules.start()
+        self.addCleanup(modules.stop)
+        from texture import load_texture
         self.load_texture = load_texture
 
     def test_decodes_png_and_dds_to_rgba(self):

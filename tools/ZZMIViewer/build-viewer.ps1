@@ -9,12 +9,7 @@ $out = [IO.Path]::GetFullPath($OutputDirectory)
 $work = Join-Path $out 'packaging'
 $bin = Join-Path $out 'bin'
 [void][IO.Directory]::CreateDirectory($work)
-& $Python -m PyInstaller --noconfirm --onedir --windowed --name 'ZZZ Viewer' `
-    --distpath $bin --workpath $work --specpath $work `
-    --collect-all glcontext --hidden-import PIL.DdsImagePlugin `
-    --add-data "$(Join-Path $PSScriptRoot character.vert);." `
-    --add-data "$(Join-Path $PSScriptRoot character.frag);." `
-    (Join-Path $PSScriptRoot viewer_app.py)
+& $Python -m PyInstaller --noconfirm --distpath $bin --workpath $work (Join-Path $PSScriptRoot viewer.spec)
 if ($LASTEXITCODE) { throw "PyInstaller failed with exit code $LASTEXITCODE" }
 $app = Join-Path $bin 'ZZZ Viewer'
 $config = @{}

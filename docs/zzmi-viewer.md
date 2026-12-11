@@ -77,7 +77,7 @@ Search for an agent and select an outfit. Page Up and Page Down move between ent
 
 Use `--stock-model Robin` when preparing a library to include Robin without a mod. The 3.4 importer includes a version-specific mesh and material map for Robin, Jane and Nicole. Robin's hair atlas is inferred from the available materials and UV comparisons. Nicole's stock preview uses the exported LOD3 body, trim, hair and face.
 
-On Windows drivers with BPTC support, BC7 DDS maps upload at their authored dimensions, transfer function and mip levels. The decoded fallback limits large DDS previews to 4096 pixels on each side. The viewer still uses its own lighting, camera, static pose and silhouette outline.
+On Windows drivers with BPTC support, BC7 and floating-point BC6H DDS maps upload at their authored dimensions and mip levels. The GPU samples the BC6H material and light maps with their original signed or unsigned range. The decoded fallback limits large DDS previews to 4096 pixels on each side. The viewer uses its own lighting, camera, static pose and silhouette outline.
 
 ### Measure a route or compare reference frames
 
@@ -86,3 +86,21 @@ Run the executable with `--step "stock:Robin" --step "mod:Trigger-Mecha v1.0" --
 A JSON `--route-file` accepts an array of step strings or objects with a `step` and an `options` object. Each option key is the control's INI source, a vertical bar, and its variable name. The report lists available controls and values. Pass `--reference-dir` containing corresponding `001.png`, `002.png` and subsequent images at the same viewport to measure RGB differences. A pixel mismatch or missing reference produces a nonzero exit code. Exact comparisons require matching camera, pose, lighting and content.
 
 Elapsed times cover this offline renderer. The game uses a separate streaming pipeline, animation, shader state and presentation path. A cached preview measures image reuse. Use a fresh route for comparing changes to meshes and textures.
+
+Route reports summarize complete-image times against a 60 Hz frame budget (16.67 ms). Each group includes the sample count, median, 95th percentile, worst time and count over budget. Finished-image cache hits and misses are reported separately.
+
+### Use the packaged switcher from an agent
+
+Configure an MCP client to run `ZZZ Viewer Agent.exe` with `--assets-dir` and `--stock-dir` pointing to the selected mod directory and prepared library. The console executable shares its runtime folder with the desktop viewer. The selected mod root must contain the existing opt-in marker `.zzmi-viewer-enabled` for tool calls.
+
+1. Call `list_profiles` with an empty object. Each entry gives its profile name, model identifier and available views.
+2. Call `list_profiles` with a `profile` to read its supported control IDs, defaults and allowed values.
+3. Call `render_selection` with the profile and a `view` of `stock` or `mod`. Optional arguments are `options` (control IDs mapped to values), `size` in pixels and `yaw` in degrees. The result contains the PNG, cache status, draw counts, per-request GPU uploads and elapsed milliseconds to complete the image.
+
+Keep the same MCP process for repeated switches. Removing the marker disables further tool calls and clears cached preview frames on the next request.
+
+For a newly rendered image, `frame_build_ms` separates geometry loading and framing, per-draw asset preparation (including texture decoding), and the renderer's remaining wall time (including uploads, draws, readback and PNG encoding). Profile resolution and source validation outside the frame build also contribute to `complete_image_ms`. A finished-image hit has an empty `frame_build_ms` object. The GPU byte counters measure uploads requested by this process.
+
+### Compare against a recorded game session
+
+Run `python tools/perf/presentmon_report.py CAPTURE_DIRECTORY` from the repository to analyze an existing PresentMon recording offline. The report summarizes intervals between game presents for the selected process and swap chain. When paired cue and completion markers are available, it reports each marked window separately. Use `--phase LABEL START_S END_S` for a known interval without markers. A long interval identifies when a hitch occurred. Identifying the responsible asset requires additional evidence from that window.

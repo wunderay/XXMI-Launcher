@@ -6,10 +6,18 @@ from io import BytesIO
 import math
 from pathlib import Path
 import sys
-from texture import BC7Texture
+from texture import BC6HTexture, BPTCTexture
 
 
-def native_bc7_upload(context):
+BPTC_FORMATS = {
+    95: 0x8E8F,  # GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT
+    96: 0x8E8E,  # GL_COMPRESSED_RGB_BPTC_SIGNED_FLOAT
+    98: 0x8E8C,  # GL_COMPRESSED_RGBA_BPTC_UNORM
+    99: 0x8E8D,  # GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM
+}
+
+
+def native_bptc_upload(context):
     if sys.platform != 'win32' or 'GL_ARB_texture_compression_bptc' not in context.extensions:
         return None
     library = ctypes.WinDLL('opengl32')
@@ -26,11 +34,11 @@ def native_bc7_upload(context):
         # Keep the immutable DDS buffer alive across the calls without copying each mip.
         base = ctypes.cast(ctypes.c_char_p(image.data), ctypes.c_void_p).value
         for level, (width, height, offset, length) in enumerate(image.levels):
-            put(target, level, 0x8E8D if image.srgb else 0x8E8C, width, height, 0, length, base + offset)
+            put(target, level, BPTC_FORMATS[image.dxgi_format], width, height, 0, length, base + offset)
         library.glTexParameteri(target, 0x813D, len(image.levels) - 1)  # GL_TEXTURE_MAX_LEVEL
         error = library.glGetError()
         if error:
-            raise ValueError(f'OpenGL rejected the BC7 mip chain (0x{error:04x}).')
+            raise ValueError(f'OpenGL rejected the BPTC mip chain (0x{error:04x}).')
     return upload
 
 
@@ -59,12 +67,14 @@ class Renderer:
         except (moderngl.Error, OSError) as error:
             raise ValueError(f'Could not start the standalone OpenGL 3.3 renderer: {error}') from error
         self.device = self.context.info['GL_RENDERER']
-        self.bc7_upload = native_bc7_upload(self.context)
+        # MeshViewer uses this existing attribute to negotiate native decoding.
+        self.bc7_upload = native_bptc_upload(self.context)
         self.assets = ExitStack()
         self.textures = ExitStack()
         self.mesh = self.material = self.vao = None
         self.samplers = {}
-        self.upload_counts = dict(mesh_bytes=0, texture_bytes=0, textures=0, native_bc7_textures=0)
+        self.upload_counts = dict(mesh_bytes=0, texture_bytes=0, textures=0,
+                                  native_bc7_textures=0, native_bc6h_textures=0)
 
     def release_assets(self):
         self.assets.close()
@@ -109,12 +119,13 @@ class Renderer:
                 if image is None:
                     continue
                 # Decode diffuse sRGB in hardware before filtering. Packed masks stay linear.
-                if isinstance(image, BC7Texture):
+                if isinstance(image, BPTCTexture):
                     # Allocate a name through ModernGL, then specify every authored level.
                     tex = self.context.texture((1, 1), 4)
                     resources.callback(tex.release)
                     self.bc7_upload(tex, image)
-                    self.upload_counts['native_bc7_textures'] += 1
+                    counter = 'native_bc6h_textures' if isinstance(image, BC6HTexture) else 'native_bc7_textures'
+                    self.upload_counts[counter] += 1
                     self.upload_counts['texture_bytes'] += sum(level[3] for level in image.levels)
                     min_filter = self.gl.LINEAR_MIPMAP_LINEAR if len(image.levels) > 1 else self.gl.LINEAR
                 else:

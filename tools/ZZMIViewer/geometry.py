@@ -54,7 +54,7 @@ def read_asset(root, name, extensions, limit, versions=None):
         opened = os.fstat(stream.fileno())
         if _version(info) != _version(opened) or not stat.S_ISREG(opened.st_mode):
             raise ValueError('The asset changed while it was being opened.')
-        contents = stream.read(limit + 1)
+        contents = stream.read(info.st_size + 1)
         if len(contents) != info.st_size or _version(os.fstat(stream.fileno())) != _version(opened):
             raise ValueError('The asset changed while it was being read.')
     if versions is not None:
