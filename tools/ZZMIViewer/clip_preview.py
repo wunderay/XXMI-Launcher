@@ -93,6 +93,25 @@ def rig_paths(nodes):
     return hashes, parents
 
 
+def framing_vertices(used, indices, weights, bone_names, exclude):
+    """Keep mixed influences. Camera selection never changes the draw index buffers."""
+    if (not isinstance(exclude, list) or any(not isinstance(name, str) or not name for name in exclude)
+            or len(set(exclude)) != len(exclude)):
+        raise ValueError('Expected a list of unique framing bone names.')
+    if not exclude:
+        return used
+    # The palette IDs have already been checked against the rig and mesh path hashes.
+    excluded = np.zeros(len(bone_names), dtype=bool)
+    for name in exclude:
+        if bone_names.count(name) != 1:
+            raise ValueError(f'Unknown or ambiguous framing bone: {name}')
+        excluded[bone_names.index(name)] = True
+    keep = ((weights[used] > 0) & ~excluded[indices[used]]).any(axis=1)
+    if not keep.any():
+        raise ValueError('Camera framing cannot exclude every visible vertex.')
+    return used[keep]
+
+
 class ClipPreview:
     def __init__(self, manifest, renderer=None):
         manifest = Path(manifest)
@@ -175,6 +194,10 @@ class ClipPreview:
         # Independently reconstruct the exported rest pose. This catches the
         # wrong bind matrix convention, palette order, or an incompatible rig.
         rig = {node['m_Components'][0]['m_PathID']: node for node in nodes}
+        used = np.unique(np.concatenate([self.groups[i] for i in visible]))
+        exclude = spec.get('framing_exclude_bones', [])
+        self.framed = framing_vertices(used, self.indices, self.weights,
+                                       [rig[key]['m_Name'] for key in self.bones], exclude)
         rest = {}
         for key, parent, _ in self.order:
             transform = rig[key]['m_Transform']
@@ -191,7 +214,8 @@ class ClipPreview:
                            matched_paths=len(set(hashes.values()) & paths), clip_paths=len(paths),
                            unused_paths=sorted(paths - set(hashes.values())), draws=len(visible),
                            source_draws=len(self.groups), preview_groups=visible, rest_matrix_max_error=error,
-                           follow_path=spec.get('follow_path'))
+                           follow_path=spec.get('follow_path'), framing_excluded_bones=len(exclude),
+                           framing_excluded_vertices=len(used) - len(self.framed))
 
     def skin(self, frame):
         if type(frame) is not int or not 0 <= frame < self.frame_count:
@@ -218,7 +242,6 @@ class ClipPreview:
 
     def camera_bounds(self):
         if self.bounds is None:
-            used = np.unique(np.concatenate([self.groups[i] for i in self.visible]))
             low, high = np.full(3, np.inf), np.full(3, -np.inf)
             # The bounds pass already evaluates every source pose. Small clips
             # can replay those immutable arrays at any camera angle.
@@ -226,7 +249,7 @@ class ClipPreview:
             sampled = [] if self.frame_count * pose_bytes <= 32 * 1024**2 else None
             for frame in range(self.frame_count):
                 pose = self.skin(frame)
-                points = pose[0][used] - self.camera_offset(frame)
+                points = pose[0][self.framed] - self.camera_offset(frame)
                 if sampled is not None:
                     sampled.append(pose)
                 low, high = np.minimum(low, points.min(axis=0)), np.maximum(high, points.max(axis=0))

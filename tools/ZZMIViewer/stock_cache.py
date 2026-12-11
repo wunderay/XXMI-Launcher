@@ -12,16 +12,17 @@ import numpy as np
 def records(path):
     """AnimeStudio JSON asset maps are large; hold just the current object."""
     current=[]
-    for line in path.open(encoding='utf-8-sig'):
-        if line.startswith('    {'):
-            current=[line]
-        elif current:
-            current.append(line)
-            if line.startswith('    }'):
-                text=''.join(current).strip().rstrip(',')
-                current=[]
-                if '"Type": "AssetBundle"' not in text:
-                    yield json.loads(text)
+    with path.open(encoding='utf-8-sig') as stream:
+        for line in stream:
+            if line.startswith('    {'):
+                current=[line]
+            elif current:
+                current.append(line)
+                if line.startswith('    }'):
+                    text=''.join(current).strip().rstrip(',')
+                    current=[]
+                    if '"Type": "AssetBundle"' not in text:
+                        yield json.loads(text)
 
 class GameLibrary:
     def __init__(self, game, work, reader, dotnet=None):

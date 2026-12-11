@@ -119,9 +119,11 @@ The replay tool executes the captured GPU commands through a selected event. It 
 
 Choose **Animation clip…** in the desktop viewer to open a prepared clip, play or pause, or select a numbered frame. The included 3.4 Trigger sample pairs her stock LOD3 mesh and skeleton with the archive's MainCity sprint loop. Its 36 source frames span 0.6 seconds at 60 Hz. The renderer uses all 190 bones. The character view frames the three body and face groups. The rifle group is positioned below the body throughout this clip and is excluded from this view.
 
-The stdio agent tools `inspect_clip` and `render_clip_frame` use the host-selected sample. For example, send `{"frame":18,"size":384,"yaw":12}` to `render_clip_frame`. Set `--clip-manifest` to select another prepared sample. The service reports clip coverage and returns the rendered PNG. The sample uses the viewer's materials and lighting. Source frame rate describes authored motion and does not measure renderer throughput.
+The desktop clip selector and the agent's `list_clips` tool discover prepared manifests in `clips/<id>/manifest.json` alongside the selected library. The default is the host's `--clip-manifest` or sibling `clip-sample/manifest.json`. Use `inspect_clip` with a returned `clip` ID for its source frame count and rig coverage. For example, send `{"clip":"trigger-switch-in","frame":54,"size":384,"yaw":12}` to `render_clip_frame` to render the middle of Trigger's switch-in attack. Omitting `clip` uses the default. Source frame rate describes authored motion. The preview uses the viewer's lighting and materials.
 
 To rebuild this particular sample from the 3.4 archive and a compatible stock index, supply your local paths and choose a new output directory.
+
+If the animation lives in a separate block, pass its filename with `--clip-archive`. The mesh, renderer and materials still come from `--archive`. Shipped block filenames resolve inside the selected installation. An absolute block path can select a patched file. For a shared mesh, `--source-cab` selects the renderer's exported CAB. The preparer validates the bundle before it appears in the catalog.
 
 ```powershell
 python tools/ZZMIViewer/prepare_clip.py --game-dir "$game" --reader "$reader" --dotnet "$dotnet" --work-dir "$cache" --index-dir "$stockIndex" --archive 97381107.blk --mesh Avatar_Female_Size03_Trigger_LOD3 --clip Avatar_Female_Size03_Trigger_Ani_MainCity_Sprint_Loop --preview-groups 0 1 2 --follow-path Bip001 --output "$newDirectory"

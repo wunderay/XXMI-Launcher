@@ -172,7 +172,7 @@ class ZZMIViewerTests(unittest.TestCase):
         self.assertEqual(responses[0]['result']['protocolVersion'], '2025-06-18')
         self.assertEqual({tool['name'] for tool in responses[1]['result']['tools']},
                          {'inspect_mesh', 'render_mesh', 'render_model', 'diagnose_mods', 'list_profiles',
-                          'render_selection', 'inspect_clip', 'render_clip_frame'})
+                          'render_selection', 'list_clips', 'inspect_clip', 'render_clip_frame'})
         self.assertEqual(json.loads(responses[2]['result']['content'][0]['text'])['index_candidates'], ['ResourceBodyIndex'])
         self.marker.unlink()
         self.assertTrue(self.ask('inspect_mesh', source='mod.ini')['isError'])
@@ -183,7 +183,7 @@ class ZZMIViewerTests(unittest.TestCase):
         self.assertTrue(self.ask('inspect_clip')['isError'])
         manifest = self.directory / 'chosen.json'
         manifest.touch()
-        self.viewer.clip.manifest = manifest
+        self.viewer = self.server['MeshViewer'](self.directory, clip_manifest=manifest)
         clip = Mock(frame_count=3, report={'frame_count': 3, 'name': 'Preview'})
         module = Mock()
         module.ClipPreview.return_value = clip
@@ -210,6 +210,71 @@ class ZZMIViewerTests(unittest.TestCase):
             self.marker.touch()
             self.assertFalse(self.ask('inspect_clip').get('isError'))
             self.assertEqual(module.ClipPreview.call_count, 2)
+
+    def test_named_clip_catalog_scope_and_switching(self):
+        home = self.directory / 'prepared'
+        library = home / 'library'
+        library.mkdir(parents=True)
+        (library / 'library.json').write_text('{"profiles": {}}')
+        for directory in ('clip-sample', 'clips/walk', 'clips/idle-2', 'clips/agent walk.v2'):
+            folder = home / directory
+            folder.mkdir(parents=True)
+            (folder / 'manifest.json').write_text('{}')
+        (home / 'clips/empty').mkdir()
+        self.viewer = self.server['MeshViewer'](self.directory, stock_dir=library)
+        self.assertTrue(self.ask('list_clips')['isError'])
+        self.marker.touch()
+        listing = json.loads(self.ask('list_clips')['content'][0]['text'])
+        self.assertEqual(listing, {'clips': ['@default', 'agent walk.v2', 'idle-2', 'walk'], 'default': '@default'})
+        self.assertTrue(self.ask('list_clips', path='elsewhere')['isError'])
+        for key in ('../walk', '..', 'C:/other', 'empty', 'dir/nested', None, 1):
+            with self.subTest(key=key):
+                self.assertTrue(self.ask('inspect_clip', clip=key)['isError'])
+        def sample(path, renderer=None):
+            id_ = path.parent.name
+            clip = Mock(frame_count=2, report={'name': id_}, renderer=renderer)
+            clip.render.return_value = id_.encode(), {'frame': 1}
+            return clip
+        module = Mock()
+        module.ClipPreview.side_effect = sample
+        with patch.dict(sys.modules, {'clip_preview': module}):
+            self.assertEqual(json.loads(self.ask('inspect_clip', clip='idle-2')['content'][0]['text'])['name'], 'idle-2')
+            idle = self.viewer.clip.preview
+            response = self.ask('render_clip_frame', clip='walk', frame=1)
+            self.assertEqual(base64.b64decode(response['content'][1]['data']), b'walk')
+            idle.close.assert_called_once()
+            self.assertEqual(json.loads(self.ask('inspect_clip')['content'][0]['text'])['name'], 'clip-sample')
+            sample_clip = self.viewer.clip.preview
+            self.marker.unlink()
+            self.assertTrue(self.ask('list_clips')['isError'])
+            sample_clip.close.assert_called_once()
+        override = self.directory / 'custom.json'
+        override.write_text('{}')
+        catalog = self.server['ClipCatalog'](library, override)
+        self.assertEqual(catalog.manifest('@default'), override)
+        self.assertEqual(catalog.manifest('walk'), home / 'clips/walk/manifest.json')
+        self.assertEqual(self.server['ClipCatalog'](None, override).entries(), {'@default': override})
+
+    def test_named_clips_skip_linked_directories_and_manifests(self):
+        import os
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as elsewhere:
+            target = Path(elsewhere)
+            (target / 'manifest.json').write_text('{}')
+            catalog = self.server['ClipCatalog'](self.directory / 'library', None)
+            folder = self.directory / 'clips'
+            folder.mkdir()
+            linked_file = folder / 'linked-file'
+            linked_file.mkdir()
+            os.link(target / 'manifest.json', linked_file / 'manifest.json')
+            self.assertEqual(catalog.entries(), {})
+            try:
+                (folder / 'linked-dir').symlink_to(target, target_is_directory=True)
+            except (NotImplementedError, OSError):
+                return
+            self.assertEqual(catalog.entries(), {})
+            with self.assertRaises(ValueError):
+                catalog.manifest('linked-dir')
 
     def test_prepared_clip_and_mesh_share_stdio_renderer(self):
         manifest = SERVER.parents[2] / '!BUILD/ZZZ Viewer/clip-sample/manifest.json'

@@ -48,17 +48,23 @@ MATERIAL_FIELDS = {
     'alpha_cutoff': {'type': 'number', 'minimum': 0, 'maximum': 1, 'default': 0},
 }
 PART_FIELDS = {**MESH_FIELDS, **MATERIAL_FIELDS}
+CLIP_ID = {'type': 'string', 'description': 'Optional prepared clip ID from list_clips. Omit for the host-selected clip.'}
 TOOLS = [
+    {
+        'name': 'list_clips',
+        'description': 'List prepared animation clip IDs available in the selected library.',
+        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+    },
     {
         'name': 'inspect_clip',
         'description': 'Report the selected offline animation clip, skeleton matches, frame count and frame rate.',
-        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+        'inputSchema': {'type': 'object', 'properties': {'clip': CLIP_ID}, 'additionalProperties': False},
     },
     {
         'name': 'render_clip_frame',
         'description': 'Sample the selected animation clip on its prepared mesh and return a PNG and frame details.',
         'inputSchema': {'type': 'object', 'properties': {
-            'frame': {'type': 'integer', 'minimum': 0}, 'size': CAMERA_FIELDS['size'],
+            'clip': CLIP_ID, 'frame': {'type': 'integer', 'minimum': 0}, 'size': CAMERA_FIELDS['size'],
             'yaw': {**CAMERA_FIELDS['yaw'], 'default': 12}},
             'required': ['frame'], 'additionalProperties': False},
     },
@@ -110,6 +116,50 @@ def message(text):
     return {'type': 'text', 'text': text}
 
 
+class ClipCatalog:
+    DEFAULT = '@default'
+
+    def __init__(self, stock_dir, manifest):
+        self.home = stock_dir.parent if stock_dir is not None else None
+        self.explicit = manifest
+
+    def manifest(self, key):
+        if not isinstance(key, str):
+            raise ValueError('Select a clip ID from list_clips.')
+        if key == self.DEFAULT and self.explicit is not None:
+            root, name = self.explicit.parent, self.explicit.name
+        elif key == self.DEFAULT and self.home is not None:
+            root, name = self.home, 'clip-sample/manifest.json'
+        elif self.home is not None and key and '/' not in key and '\\' not in key:
+            root, name = self.home, f'clips/{key}/manifest.json'
+        else:
+            raise ValueError('Select an available clip ID from list_clips.')
+        try:
+            path = asset_path(root, name)
+            info = path.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                return path
+        except (OSError, ValueError):
+            pass
+        raise ValueError('The selected clip is unavailable. Use list_clips or supply --clip-manifest.')
+
+    def entries(self):
+        keys = [self.DEFAULT]
+        if self.home is not None:
+            try:
+                folder = asset_path(self.home, 'clips')
+                keys.extend(sorted((p.name for p in folder.iterdir()), key=str.casefold))
+            except (OSError, ValueError):
+                pass
+        available = {}
+        for key in keys:
+            try:
+                available[key] = self.manifest(key)
+            except ValueError:
+                continue
+        return available
+
+
 class ClipSession:
     """Keep one configured clip and its render resources on the calling thread."""
     def __init__(self, manifest):
@@ -129,11 +179,17 @@ class ClipSession:
             self.preview.close()
             self.preview = None
 
+    def select(self, manifest):
+        if self.manifest != manifest:
+            self.close()
+            self.manifest = manifest
+
 
 class MeshViewer:
     def __init__(self, directory, *, single_render=False, stock_dir=None, clip_manifest=None):
         self.directory = directory
         self.stock_dir = stock_dir
+        self.clips = ClipCatalog(stock_dir, clip_manifest)
         if clip_manifest is None and stock_dir is not None:
             clip_manifest = stock_dir.parent / 'clip-sample' / 'manifest.json'
         self.clip = ClipSession(clip_manifest)
@@ -247,7 +303,7 @@ class MeshViewer:
         try:
             self.require_enabled()
             name, args = params.get('name'), params.get('arguments', {})
-            if name in ('inspect_clip', 'render_clip_frame'):
+            if name in ('list_clips', 'inspect_clip', 'render_clip_frame'):
                 try:
                     return self.clip_tool(name, args)
                 except (KeyError, TypeError, IndexError, OverflowError) as error:
@@ -303,17 +359,26 @@ class MeshViewer:
     def clip_tool(self, name, args):
         if not isinstance(args, dict):
             raise ValueError('Supply clip arguments as a JSON object.')
-        if name == 'inspect_clip':
+        key = args.get('clip', self.clips.DEFAULT)
+        if name == 'list_clips':
             if args:
-                raise ValueError('inspect_clip takes no arguments.')
+                raise ValueError('list_clips takes no arguments.')
+            keys = list(self.clips.entries())
+            default = self.clips.DEFAULT if self.clips.DEFAULT in keys else None
+            content = [message(json.dumps({'clips': keys, 'default': default}))]
+        elif name == 'inspect_clip':
+            if args.keys() - {'clip'}:
+                raise ValueError('Specify only an optional prepared clip ID.')
+            self.clip.select(self.clips.manifest(key))
             content = [message(json.dumps(self.clip.load(self.renderer).report))]
         else:
             frame, size, yaw = args.get('frame'), args.get('size', 512), args.get('yaw', 12)
-            if args.keys() - {'frame', 'size', 'yaw'} or type(frame) is not int or frame < 0:
+            if args.keys() - {'clip', 'frame', 'size', 'yaw'} or type(frame) is not int or frame < 0:
                 raise ValueError('Specify a zero-based frame index and optional size and yaw.')
             if (type(size) is not int or not 128 <= size <= 1024
                     or type(yaw) not in (int, float) or not -360 <= yaw <= 360):
                 raise ValueError('Use a size between 128 and 1024 and a yaw between -360 and 360.')
+            self.clip.select(self.clips.manifest(key))
             clip = self.clip.load(self.renderer)
             self.require_enabled()
             if frame >= clip.frame_count:

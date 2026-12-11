@@ -12,16 +12,17 @@ from time import perf_counter
 from math import ceil
 
 from PIL import Image, ImageTk
-from server import ClipSession, MeshViewer
+from server import ClipCatalog, ClipSession, MeshViewer
 from switcher import LatestPreview, Switcher
 
 
 class ClipWindow:
-    def __init__(self, parent, manifest):
+    def __init__(self, parent, manifest, catalog=None):
         self.window = tk.Toplevel(parent)
         self.window.title('Animation clip')
         self.window.protocol('WM_DELETE_WINDOW', self.close)
         self.pool = ThreadPoolExecutor(max_workers=1)
+        self.catalog = catalog or ClipCatalog(None, manifest)
         self.session = ClipSession(manifest)
         self.manifest = manifest
         self.ticket = None
@@ -33,9 +34,15 @@ class ClipWindow:
         self.playback_timer = None
         self.count = 0
         self.fps = 0
+        chooser = ttk.Frame(self.window, padding=(8, 8, 8, 0))
+        chooser.pack(fill='x')
+        ttk.Label(chooser, text='Prepared clip').pack(side='left', padx=(0, 6))
+        self.selector = ttk.Combobox(chooser, state='readonly', postcommand=self.refresh)
+        self.selector.pack(side='left', fill='x', expand=True)
+        self.selector.bind('<<ComboboxSelected>>', self.select_prepared)
+        ttk.Button(chooser, text='Open file…', command=self.choose).pack(side='left', padx=(6, 0))
         bar = ttk.Frame(self.window, padding=8)
         bar.pack(fill='x')
-        ttk.Button(bar, text='Open clip…', command=self.choose).pack(side='left')
         self.play = ttk.Button(bar, text='Play', command=self.toggle, state='disabled')
         self.play.pack(side='left', padx=8)
         ttk.Label(bar, text='Frame').pack(side='left')
@@ -51,26 +58,49 @@ class ClipWindow:
         self.note = ttk.Label(self.window, wraplength=510, padding=8)
         self.note.pack(fill='x')
         self.window.geometry('540x620')
-        if manifest and manifest.is_file():
-            self.request(0)
+        self.refresh()
+        if self.entries:
+            self.selector.current(0)
+            self.select_prepared()
         else:
             self.note.configure(text='Open a prepared clip manifest to preview its frames.')
+
+    def refresh(self):
+        self.entries = list(self.catalog.entries())
+        default_label = self.catalog.DEFAULT if 'Default clip' in self.entries else 'Default clip'
+        self.selector.configure(values=[default_label if key == self.catalog.DEFAULT else key for key in self.entries])
+
+    def select_prepared(self, *_):
+        index = self.selector.current()
+        if 0 <= index < len(self.entries):
+            try:
+                manifest = self.catalog.manifest(self.entries[index])
+            except ValueError as error:
+                self.note.configure(text=str(error))
+                return
+            self.open_manifest(manifest)
 
     def choose(self):
         filename = filedialog.askopenfilename(parent=self.window, title='Open a prepared clip manifest',
                                               filetypes=[('Clip manifest', '*.json')])
         if filename:
-            self.pause()
-            self.manifest = Path(filename)
-            self.photos.clear()
-            self.pool.submit(lambda: self.session.close())
-            self.count = 0
-            self.frame.set('0')
-            self.range.configure(text='')
-            self.spin.state(['disabled'])
-            self.play.state(['disabled'])
-            self.picture.configure(image='')
-            self.request(0)
+            chosen = Path(filename)
+            self.selector.set(f'{chosen.parent.name} / {chosen.name}')
+            self.open_manifest(chosen)
+
+    def open_manifest(self, manifest):
+        self.pause()
+        self.manifest = manifest
+        self.photos.clear()
+        self.pool.submit(lambda: self.session.close())
+        self.count = 0
+        self.frame.set('0')
+        self.range.configure(text='')
+        self.spin.state(['disabled'])
+        self.play.state(['disabled'])
+        self.picture.configure(image='')
+        self.picture.image = None
+        self.request(0)
 
     def pause(self):
         self.play_start = None
@@ -111,9 +141,7 @@ class ClipWindow:
         self.request(frame, tick=frame)
 
     def sample(self, manifest, frame):
-        if manifest != self.session.manifest:
-            self.session.close()
-            self.session = ClipSession(manifest)
+        self.session.select(manifest)
         clip = self.session.load()
         image, _ = clip.render(frame=frame, size=512, yaw=12, as_image=True)
         return image, clip.name, clip.frame_count, clip.fps
@@ -265,7 +293,7 @@ def main():
     def open_clip():
         nonlocal clip_window
         if clip_window is None or clip_window.closed:
-            clip_window = ClipWindow(root, viewer.clip.manifest)
+            clip_window = ClipWindow(root, viewer.clip.manifest, viewer.clips)
         else:
             clip_window.window.lift()
     ttk.Button(panel, text='Animation clip…', command=open_clip).grid(row=7, column=0, sticky='ew', pady=(6, 0))
