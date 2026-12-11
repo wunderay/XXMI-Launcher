@@ -1,7 +1,8 @@
 """Measure frame-paced D3D11.2 tile uploads for explicit, single-mip BC7 DDS.
 
-Run each budget in a new process. For a burst control, supply a budget larger
-than the total packed data. Use bench_bc7_tiles.py --mode prepare once, then
+Run each budget in a new process. For a burst control, set --budget-mib above
+the total packed size and --map-pages above the total virtual page count.
+Use bench_bc7_tiles.py --mode prepare once, then
 pass that pack and the same ordered DDS files here. Pack reads run before the
 first idle tick. Each tick grows the physical tile pools, uploads the next
 pages and waits for GPU completion. Finished texture views are held and sampled
@@ -197,7 +198,7 @@ def main():
     parser.add_argument('--report', type=Path, required=True)
     args = parser.parse_args()
     if os.name != 'nt' or not 1 <= args.budget_mib <= 4096 or not 1 <= args.hz <= 1000 or args.map_pages < 1:
-        parser.error('Use Windows with a budget of 1–4096 MiB and a target of 1–1000 Hz.')
+        parser.error('Use Windows, 1–4096 MiB, at least one map page and 1–1000 Hz.')
     if args.report.exists() or not args.report.parent.is_dir():
         parser.error('Choose a new report in an existing directory.')
     for path in args.files:
