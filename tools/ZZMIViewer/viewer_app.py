@@ -1,16 +1,25 @@
 """Launch the offline viewer or measure a repeatable sequence of outfit switches."""
 import argparse
+from contextlib import nullcontext
 from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
 import sys
 import math
+import os
 
 from PIL import Image, ImageChops, ImageStat
 
 
 def run_route(args):
+    from gpu_memory import ProcessMemory
+    with (ProcessMemory(os.getpid()) if getattr(args, 'gpu_memory', False) else nullcontext()) as memory:
+        return measure_route(args, memory)
+
+
+def measure_route(args, memory):
+    from gpu_memory import SelectionSamples, summarize
     from server import MeshViewer
     from switcher import Switcher, measure_selection
     from route_stats import summarize_route
@@ -43,7 +52,10 @@ def run_route(args):
             switcher.frames.clear()
         if kind == 'mod' and not switcher.has_mod(label):
             raise ValueError(f'{label} only has a stock view.')
-        png, info = measure_selection(switcher, label, kind == 'stock', args.size, args.yaw, options)
+        with (SelectionSamples(memory) if memory else nullcontext()) as samples:
+            png, info = measure_selection(switcher, label, kind == 'stock', args.size, args.yaw, options)
+        if samples:
+            info['gpu_memory'] = summarize(samples.rows, memory.frequency)
         name = f'{index:03d}.png'
         with Image.open(BytesIO(png)) as image:
             rgb = image.convert('RGB')
@@ -63,9 +75,14 @@ def run_route(args):
             record['reference'] = {'file': name, 'identical': diff.getbbox() is None,
                                    'mean_abs_error_rgb': ImageStat.Stat(diff).mean}
         records.append(record)
-    return {'metric': 'selection to complete PNG on the offline renderer',
+    result = {'metric': 'selection to complete PNG on the offline renderer',
             'frame_cache_enabled': not args.fresh, 'size': args.size, 'yaw': args.yaw,
             'profiles': len(switcher.labels), 'summary': summarize_route(records, 1000 / 60), 'steps': records}
+    if memory:
+        result['gpu_memory_source'] = {'pid': memory.pid, 'qpc_frequency': memory.frequency,
+                                       'physical_node': 0, 'unavailable_adapters': memory.unavailable,
+                                       'metric': 'sampled process WDDM local/nonlocal usage by adapter LUID'}
+    return result
 
 
 def main():
@@ -84,6 +101,7 @@ def main():
     parser.add_argument('--size', type=int, default=512)
     parser.add_argument('--yaw', type=float, default=12)
     parser.add_argument('--fresh', action='store_true', help='Bypass the completed-image cache on every step.')
+    parser.add_argument('--gpu-memory', action='store_true', help='Sample process GPU memory during each Windows route step.')
     args, gui_args = parser.parse_known_args()
     for field in ('assets_dir', 'stock_dir'):
         if getattr(args, field) is None and config.get(field):
@@ -91,6 +109,8 @@ def main():
     if args.stock_dir is None and (home / 'library/library.json').is_file():
         args.stock_dir = home / 'library'
     if not (args.step or args.route_file):
+        if args.gpu_memory:
+            parser.error('--gpu-memory requires a switch route.')
         from browse_models import main as browse
         sys.argv = [sys.argv[0], *gui_args]
         for key in ('assets_dir', 'stock_dir'):

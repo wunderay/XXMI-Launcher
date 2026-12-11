@@ -17,6 +17,19 @@ VIEWER = Path(__file__).resolve().parents[1] / 'tools' / 'ZZMIViewer'
 
 
 class SwitcherTests(unittest.TestCase):
+    def test_gpu_memory_peaks_keep_adapters_and_segments_separate(self):
+        from gpu_memory import summarize
+
+        samples = [(0, 'a', 100, 900, 60, 800), (1, 'b', 0, 700, 40, 700),
+                   (5, 'a', 150, 880, 30, 800), (9, 'a', 125, 890, 45, 800)]
+        report = summarize(samples, 1000)
+        self.assertEqual(report['a']['local'], dict(start_bytes=100, peak_bytes=150, end_bytes=125,
+                                                    rise_bytes=50, min_budget_bytes=880))
+        self.assertEqual(report['a']['nonlocal']['rise_bytes'], 0)
+        self.assertEqual(report['a']['max_sample_gap_ms'], 5)
+        self.assertEqual(report['b']['local']['peak_bytes'], 0)
+        self.assertIsNone(report['b']['max_sample_gap_ms'])
+
     def setUp(self):
         path = patch.object(sys, 'path', [str(VIEWER), *sys.path])
         path.start()
@@ -24,6 +37,34 @@ class SwitcherTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
+
+    @unittest.skipUnless(find_spec('PIL'), 'Optional viewer dependencies are unavailable.')
+    def test_desktop_image_does_not_alias_png_or_mutable_cached_frames(self):
+        from PIL import Image
+        from server import MeshViewer
+        from switcher import Switcher
+
+        viewer = MeshViewer(self.root, single_render=True)
+        viewer.profiles = {'Demo': dict(model='Actor', sources=[], parts=[])}
+        viewer.models = {'Actor': dict(complete=True, parts=[{'source': '@stock/body.fmt'}])}
+        viewer.renderer = object()
+        browser = Switcher(viewer)
+
+        def render(parts, camera, **kwargs):
+            image = Image.new('RGB', (700, 700), 'red') if camera.get('as_image') else b'PNG'
+            return image, dict(draws=1)
+
+        viewer.render_model = render
+        image, info = browser.render('Demo', as_image=True)
+        self.assertFalse(info['cache_hit'])
+        image.putpixel((0, 0), (0, 0, 0))
+        again, info = browser.render('Demo', as_image=True)
+        self.assertTrue(info['cache_hit'])
+        self.assertEqual(again.getpixel((0, 0)), (255, 0, 0))
+        png, info = browser.render('Demo')
+        self.assertFalse(info['cache_hit'])
+        self.assertEqual(png, b'PNG')
+        self.assertEqual(sorted(entry[3] for entry in browser.frames.values()), [3, 700 * 700 * 4])
 
     def test_latest_selection_wins_even_when_old_render_has_started(self):
         from switcher import LatestPreview

@@ -90,14 +90,16 @@ class Renderer:
         self.textures = ExitStack()
         self.retained_material_set = None
         self.retained_samplers = {}
+        self.streamed_textures = {}
         self.mesh = self.material = self.vao = None
         self.samplers = {}
         self.upload_counts = dict(mesh_bytes=0, texture_bytes=0, textures=0,
-                                  native_bc7_textures=0, native_bc6h_textures=0)
+                                  native_bc7_textures=0, native_bc6h_textures=0, reused_texture_storage=0)
 
     def release_assets(self):
         self.assets.close()
         self.textures.close()
+        self._drop_unused_textures({})
         self.retained_material_set = None
         self.retained_samplers.clear()
         self.mesh = self.material = self.vao = None
@@ -114,6 +116,10 @@ class Renderer:
             self._upload_material(material)
 
     def _upload_mesh(self, mesh):
+        # The last draw was submitted. Let the driver retire its buffers before
+        # allocating the incoming mesh, including when the new upload fails.
+        self.assets.close()
+        self.mesh = self.vao = None
         with ExitStack() as resources:
             def buffer(data):
                 resource = self.context.buffer(data)
@@ -128,20 +134,53 @@ class Renderer:
                     attrs.append((buffer(values), layout, name))
             vao = self.context.vertex_array(self.program, attrs, index_buffer=index, index_element_size=mesh.indices.itemsize)
             resources.callback(vao.release)
-            self.assets.close()
             self.assets = resources.pop_all()
         self.vao, self.mesh = vao, mesh
+
+    def _drop_unused_textures(self, wanted):
+        for slot, (image, texture) in list(self.streamed_textures.items()):
+            next_image = wanted.get(slot)
+            if next_image is image:
+                continue
+            # One slot always has the same color space. Refill matching RGBA8
+            # storage when changing images without allocating another mip chain.
+            if (next_image is None or isinstance(image, BPTCTexture) or isinstance(next_image, BPTCTexture)
+                    or image.size != next_image.size):
+                texture.release()
+                del self.streamed_textures[slot]
 
     def _upload_material(self, material):
         if self.retained_material_set is not None and id(material) in self.retained_samplers:
             self.material = material
             self.samplers = self.retained_samplers[id(material)]
             return
+        roles = ('base_color', 'normal_map', 'light_map', 'material_map')
+        streaming = self.retained_material_set is None
+        if streaming:
+            self._drop_unused_textures({slot: material.get(name) for slot, name in enumerate(roles)})
+            self.material, self.samplers = None, {}
         with ExitStack() as resources:
             samplers = {}
-            for slot, name in enumerate(('base_color', 'normal_map', 'light_map', 'material_map')):
+            created = {}
+            for slot, name in enumerate(roles):
                 image = material.get(name)
                 if image is None:
+                    continue
+                if streaming and slot in self.streamed_textures:
+                    prior, tex = self.streamed_textures[slot]
+                    if prior is not image:
+                        try:
+                            tex.write(image.tobytes())
+                            tex.build_mipmaps()
+                        except Exception:
+                            tex.release()
+                            del self.streamed_textures[slot]
+                            raise
+                        self.streamed_textures[slot] = image, tex
+                        self.upload_counts['texture_bytes'] += image.width * image.height * 4
+                        self.upload_counts['textures'] += 1
+                        self.upload_counts['reused_texture_storage'] += 1
+                    samplers[slot] = tex
                     continue
                 # Decode diffuse sRGB in hardware before filtering. Packed masks stay linear.
                 if isinstance(image, BPTCTexture):
@@ -163,9 +202,11 @@ class Renderer:
                 tex.filter = min_filter, self.gl.LINEAR
                 self.upload_counts['textures'] += 1
                 samplers[slot] = tex
-            if self.retained_material_set is None:
-                self.textures.close()
-                self.textures = resources.pop_all()
+                if streaming:
+                    created[slot] = image, tex
+            if streaming:
+                self.streamed_textures.update(created)
+                resources.pop_all()  # Ownership transferred to streamed_textures.
             else:
                 self.textures.enter_context(resources.pop_all())
                 self.retained_samplers[id(material)] = samplers
@@ -212,6 +253,7 @@ class Renderer:
         frame_size = (width * 2, height * 2)
         if self.retained_material_set is not material_set:
             self.textures.close()
+            self._drop_unused_textures({})
             self.retained_samplers.clear()
             self.retained_material_set = material_set
             self.material, self.samplers = None, {}

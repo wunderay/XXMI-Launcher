@@ -11,6 +11,31 @@ VIEWER = Path(__file__).resolve().parents[1] / 'tools' / 'ZZMIViewer'
 
 
 class ZZMIViewerTextureTest(unittest.TestCase):
+    def test_streamed_textures_reuse_matching_storage_and_preserve_channel_data(self):
+        if not find_spec('moderngl'):
+            self.skipTest('Requires a GL context.')
+        from render import Renderer
+        try:
+            renderer = Renderer()
+        except ValueError as error:
+            self.skipTest(str(error))
+        self.addCleanup(renderer.context.release)
+        self.addCleanup(renderer.release_assets)
+        red = self.image.new('RGBA', (8, 8), (255, 0, 0, 255))
+        normal = self.image.new('RGBA', (4, 4), (16, 127, 255, 255))
+        blue = self.image.new('RGBA', (8, 8), (0, 0, 255, 128))
+        renderer._upload_material({'base_color': red, 'normal_map': normal})
+        first = dict(renderer.samplers)
+        renderer._upload_material({'base_color': blue, 'normal_map': normal})
+        self.assertIs(renderer.samplers[0], first[0])
+        self.assertIs(renderer.samplers[1], first[1])
+        self.assertEqual(renderer.samplers[0].read(), blue.tobytes())
+        self.assertEqual(renderer.samplers[1].read(), normal.tobytes())
+        self.assertEqual(renderer.upload_counts['textures'], 3)
+        self.assertEqual(renderer.upload_counts['reused_texture_storage'], 1)
+        renderer._upload_material({})
+        self.assertFalse(renderer.streamed_textures)
+
     @unittest.skipUnless(find_spec('numpy') and find_spec('PIL'), 'Viewer image dependencies required')
     def test_outline_matches_reference_at_edges_and_across_tile_sizes(self):
         import numpy as np

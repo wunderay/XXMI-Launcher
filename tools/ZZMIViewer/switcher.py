@@ -130,7 +130,7 @@ def selected_parts(root, model, entries, shared, variables):
 
 
 class Switcher:
-    """Keep all OpenGL work on one worker. Cache only completed, current PNGs."""
+    """Keep all OpenGL work on one worker. Cache only completed, current frames."""
     def __init__(self, viewer):
         self.viewer = viewer
         self.labels = sorted(viewer.profiles, key=lambda key: (self.model_id(key).casefold(), key.casefold()))
@@ -160,7 +160,7 @@ class Switcher:
         return tuple(option for path, ini in entries for option in
                      cycle_options(path.relative_to(self.viewer.directory).as_posix(), ini, model['slots']))
 
-    def render(self, label, stock=False, yaw=12, size=700, options=None, *, checkpoint=lambda: None):
+    def render(self, label, stock=False, yaw=12, size=700, options=None, *, checkpoint=lambda: None, as_image=False):
         started = perf_counter()
         viewer = self.viewer
         viewer.require_enabled()
@@ -170,13 +170,14 @@ class Switcher:
         stock = stock or not self.has_mod(label)
         if stock and options:
             raise ValueError('Mod controls are unavailable for a stock outfit.')
-        key = label, stock, yaw, size, tuple(sorted((options or {}).items()))
+        key = label, stock, yaw, size, tuple(sorted((options or {}).items())), as_image
         cached = self.frames.get(key)
         if cached and viewer.current(cached[2]):
             self.frames.move_to_end(key)
             checkpoint()
-            return cached[0], dict(cached[1], cache_hit=True, frame_build_ms={},
-                                   render_ms=round((perf_counter()-started)*1000, 2))
+            pixels = cached[0].copy() if as_image else cached[0]
+            return pixels, dict(cached[1], cache_hit=True, frame_build_ms={},
+                                render_ms=round((perf_counter()-started)*1000, 2))
         profile, model = viewer.profiles[label], self.model(label)
         versions = {}
         controls = ()
@@ -209,16 +210,20 @@ class Switcher:
         checkpoint()
         if viewer.renderer is None:
             viewer.renderer = Renderer()
-        pixels, info = viewer.render_model(parts, dict(size=size, yaw=yaw, pitch=4, up_axis='z'),
-                                           checkpoint=checkpoint, versions_out=versions)
+        camera = dict(size=size, yaw=yaw, pitch=4, up_axis='z')
+        if as_image:
+            camera['as_image'] = True
+        pixels, info = viewer.render_model(parts, camera, checkpoint=checkpoint, versions_out=versions)
         checkpoint()
         if not viewer.current(versions):
             raise ValueError('An outfit asset changed while rendering. Please retry.')
         info.update(label=label, stock=stock, stock_draws=count, cache_hit=False, controls=controls,
                     render_ms=round((perf_counter()-started)*1000, 2))
-        self.frames[key] = pixels, info, versions
+        # Pillow keeps RGB in four-byte pixels. Do not share writable images with the UI.
+        cost = pixels.width * pixels.height * 4 if as_image else len(pixels)
+        self.frames[key] = pixels.copy() if as_image else pixels, info, versions, cost
         self.frames.move_to_end(key)
-        while len(self.frames) > 96 or sum(len(frame[0]) for frame in self.frames.values()) > 64 * 1024**2:
+        while len(self.frames) > 96 or sum(frame[3] for frame in self.frames.values()) > 64 * 1024**2:
             self.frames.popitem(last=False)
         return pixels, info
 

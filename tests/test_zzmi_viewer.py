@@ -151,6 +151,46 @@ class ZZMIViewerTests(unittest.TestCase):
     def ask(self, name, **args):
         return self.viewer.call({'name': name, 'arguments': args})
 
+    @unittest.skipUnless(find_spec('PIL'), 'Optional viewer dependencies are unavailable.')
+    def test_texture_residency_reuses_exact_images_and_rechecks_versions(self):
+        from PIL import Image
+
+        self.marker.touch()
+        for file, color in [('a.png', 'red'), ('b.png', 'green'), ('c.png', 'blue')]:
+            Image.new('RGBA', (4, 4), color).save(self.directory / file)
+        viewer = self.viewer
+        viewer.decoded_maps.limit = 2 * 4 * 4 * 4
+        maps = dict(base_color='a.png', normal_map='b.png', light_map='a.png')
+        first, versions = viewer.load_material(maps, False)
+        self.assertIs(first['base_color'], first['light_map'])
+        self.assertEqual(set(versions), {'a.png', 'b.png'})
+        self.assertEqual(viewer.decoded_maps.bytes, 128)
+        second, _ = viewer.load_material(dict(normal_map='a.png'), False)
+        self.assertIs(second['normal_map'], first['base_color'])
+        viewer.load_material(dict(base_color='c.png'), False)
+        self.assertEqual([key[1] for key in viewer.decoded_maps.entries], ['a.png', 'c.png'])
+        Image.new('RGBA', (5, 4), 'blue').save(self.directory / 'a.png')
+        refreshed, _ = viewer.load_material(dict(base_color='a.png'), False)
+        self.assertEqual(refreshed['base_color'].getpixel((0, 0)), (0, 0, 255, 255))
+        self.assertEqual(viewer.decoded_maps.bytes, 80)
+        self.assertFalse(viewer.current(versions))
+        self.marker.unlink()
+        with self.assertRaisesRegex(ValueError, 'disabled'):
+            viewer.require_enabled()
+        self.assertFalse(viewer.decoded_maps.entries)
+        self.assertEqual(viewer.decoded_maps.bytes, 0)
+
+    def test_native_texture_residency_charges_entire_payload_and_rejects_oversize(self):
+        cache = self.server['TextureResidency'](200)
+        texture = self.server['BPTCTexture']((4, 4), 98, bytes(164), ((4, 4, 148, 16),))
+        cache.put('a', texture, None)
+        cache.put('b', texture, None)
+        self.assertEqual(cache.bytes, 164)
+        self.assertEqual(list(cache.entries), ['b'])
+        cache.put('large', self.server['BPTCTexture']((8, 8), 98, bytes(212), ()), None)
+        self.assertEqual(list(cache.entries), ['b'])
+        self.assertEqual(cache.bytes, 164)
+
     def test_stdio_negotiates_tools_and_dynamic_enable(self):
         self.assertTrue(self.ask('inspect_mesh', source='mod.ini')['isError'])
         self.marker.touch()

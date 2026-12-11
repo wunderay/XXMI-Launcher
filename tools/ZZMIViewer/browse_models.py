@@ -2,7 +2,6 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
-from io import BytesIO
 import json
 import sys
 from pathlib import Path
@@ -516,7 +515,7 @@ def main():
             status.set('')
             fit_image()
             return
-        ticket = previews.submit(label, stock=vanilla, yaw=degrees,
+        ticket = previews.submit(label, stock=vanilla, yaw=degrees, as_image=True,
                                  options={} if vanilla else dict(selections.get(label, {})))
 
         def ready():
@@ -524,12 +523,10 @@ def main():
             if previews.ticket is not ticket:
                 return
             if not ticket.done():
-                root.after(20, ready)
+                root.after(5, ready)
                 return
             try:
-                png, info = previews.take(ticket)
-                with Image.open(BytesIO(png)) as rendered:
-                    image = rendered.copy()
+                image, info = previews.take(ticket)
                 message = ''
                 bind_options(info['controls'])
                 timing = 'Cached' if info['cache_hit'] else 'Rendered'
@@ -540,7 +537,7 @@ def main():
                 message = str(error) or type(error).__name__
                 status.set('Preview unavailable. Select another outfit or reset the mod options.')
             fit_image()
-        root.after(10, ready)
+        root.after(5, ready)
 
     message = ''
     model_counts = Counter(map(browser.model_id, browser.labels))

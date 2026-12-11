@@ -2,6 +2,8 @@
 
 import argparse
 import base64
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import stat
@@ -10,7 +12,7 @@ from time import perf_counter_ns
 
 from geometry import asset_path, assets_current, inspect_geometry, load_mesh, read_asset
 from render import Renderer
-from texture import load_texture
+from texture import BPTCTexture, load_texture
 
 
 PROTOCOL_VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
@@ -185,6 +187,42 @@ class ClipSession:
             self.manifest = manifest
 
 
+class TextureResidency:
+    """Validated image reuse on the render thread, separate from the active draw."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.entries = OrderedDict()
+        self.bytes = 0
+
+    def clear(self):
+        self.entries.clear()
+        self.bytes = 0
+
+    def get(self, key, folder, local):
+        entry = self.entries.get(key)
+        if entry is not None:
+            image, version, size = entry
+            if assets_current(folder, {local: version}):
+                self.entries.move_to_end(key)
+                return image, version
+            del self.entries[key]
+            self.bytes -= size
+        return None
+
+    def put(self, key, image, version):
+        # Pillow uses four bytes per decoded RGBA pixel. Native DDS includes all mips.
+        size = len(image.data) if isinstance(image, BPTCTexture) else image.width * image.height * 4
+        if size > self.limit:
+            return
+        if key in self.entries:
+            self.bytes -= self.entries.pop(key)[2]
+        while len(self.entries) >= 128 or self.bytes + size > self.limit:
+            self.bytes -= self.entries.popitem(last=False)[1][2]
+        self.entries[key] = image, version, size
+        self.bytes += size
+
+
 class MeshViewer:
     def __init__(self, directory, *, single_render=False, stock_dir=None, clip_manifest=None):
         self.directory = directory
@@ -208,6 +246,9 @@ class MeshViewer:
         self.asset = None
         self.material_cache = None
         self.switcher = None
+        # Keep decoded maps from being evicted by large, cheap-to-read native DDS.
+        self.decoded_maps = TextureResidency(288 * 1024**2)
+        self.native_maps = TextureResidency(32 * 1024**2)
 
     def enabled(self):
         if self.single_render:
@@ -226,6 +267,8 @@ class MeshViewer:
                 self.switcher.frames.clear()
             self.asset = None
             self.material_cache = None
+            self.decoded_maps.clear()
+            self.native_maps.clear()
             if self.renderer is not None:
                 self.renderer.release_assets()
             raise ValueError('The ZZMI mesh viewer is disabled.')
@@ -255,7 +298,8 @@ class MeshViewer:
                             continue
                         paths[role] = ('@stock/' if diffuse.startswith('@stock/') else '') + sibling
                         break
-        selection = source, resources, paths
+        native = bool(getattr(self.renderer, 'bc7_upload', None))
+        selection = source, resources, paths, native
         if self.asset is not None:
             previous, mesh, texture, versions = self.asset
             if selection == previous and self.current(versions):
@@ -269,21 +313,45 @@ class MeshViewer:
             versions.update(captured_versions)
         if source.startswith('@stock/'):
             versions = {'@stock/' + key: val for key, val in versions.items()}
-        if self.material_cache is not None and self.material_cache[0] == paths and self.current(self.material_cache[2]):
+        if self.material_cache is not None and self.material_cache[0] == (paths, native) and self.current(self.material_cache[2]):
             _, texture, texture_versions = self.material_cache
         else:
-            texture_versions = {}
-            texture = {}
-            for role, path in paths.items():
-                folder, local = self.asset_location(path)
-                tracked = {}
-                texture[role] = load_texture(folder, local, versions=tracked,
-                                             native_bc7=bool(getattr(self.renderer, 'bc7_upload', None)))
-                texture_versions[path] = tracked[local]
-            self.material_cache = paths, texture, texture_versions
+            texture, texture_versions = self.load_material(paths, native)
+            self.material_cache = (paths, native), texture, texture_versions
         versions.update(texture_versions)
         self.asset = selection, mesh, texture, versions
         return mesh, texture
+
+    def load_material(self, paths, native):
+        # Resolve and revalidate on the render thread. Decode only unique misses,
+        # with at most two PNGs in flight and no speculative reads of later draws.
+        loaded, missing = {}, {}
+        for path in dict.fromkeys(paths.values()):
+            folder, local = self.asset_location(path)
+            key = folder, local, native
+            cached = self.decoded_maps.get(key, folder, local) or self.native_maps.get(key, folder, local)
+            if cached is None:
+                missing[path] = key
+            else:
+                loaded[path] = cached
+
+        def decode(key):
+            folder, local, native_bc7 = key
+            tracked = {}
+            image = load_texture(folder, local, versions=tracked, native_bc7=native_bc7)
+            return image, tracked[local]
+
+        if len(missing) > 1 and all(name.lower().endswith('.png') for name in missing):
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                loaded.update(zip(missing, workers.map(decode, missing.values())))
+        else:
+            loaded.update((path, decode(key)) for path, key in missing.items())
+        for path, key in missing.items():
+            image, version = loaded[path]
+            pool = self.native_maps if isinstance(image, BPTCTexture) else self.decoded_maps
+            pool.put(key, image, version)
+        return ({role: loaded[path][0] for role, path in paths.items()},
+                {path: version for path, (_, version) in loaded.items()})
 
     def asset_location(self, name):
         if name.startswith('@stock/'):
