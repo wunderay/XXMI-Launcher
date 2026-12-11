@@ -75,7 +75,7 @@ On Windows, build with Python 3.12 using the viewer requirements, PyInstaller 6.
 
 Search for an agent and select an outfit. Page Up and Page Down move between entries. The grave key switches between the mod and stock. Controls listed for an outfit come from supported numeric cycles in its INI. A new selection replaces pending preview work. The viewer displays completed images and checks their source files before reusing them.
 
-Use `--stock-model Robin` when preparing a library to include Robin without a mod. The 3.4 importer includes a version-specific mesh and material map for Robin, Jane and Nicole. Robin's hair atlas is inferred from the available materials and UV comparisons. Nicole's stock preview uses the exported LOD3 body, trim, hair and face.
+When preparing a 3.4 library, `--playable-roster` adds the 65 base combat agents plus Belle and Wise. Use `--stock-model Robin` to select an individual stock entry. The generated `stock-coverage.json` lists material coverage, LODs and omitted or inferred components per model. For example, Robin's hair atlas is inferred from the available materials and UV comparisons. Nicole's stock preview uses the exported LOD3 body, trim, hair and face.
 
 On Windows drivers with BPTC support, BC7 and floating-point BC6H DDS maps upload at their authored dimensions and mip levels. The GPU samples the BC6H material and light maps with their original signed or unsigned range. The decoded fallback limits large DDS previews to 4096 pixels on each side. The viewer uses its own lighting, camera, static pose and silhouette outline.
 
@@ -94,7 +94,7 @@ Route reports summarize complete-image times against a 60 Hz frame budget (16.67
 Configure an MCP client to run `ZZZ Viewer Agent.exe` with `--assets-dir` and `--stock-dir` pointing to the selected mod directory and prepared library. The console executable shares its runtime folder with the desktop viewer. The selected mod root must contain the existing opt-in marker `.zzmi-viewer-enabled` for tool calls.
 
 1. Call `list_profiles` with an empty object. Each entry gives its profile name, model identifier and available views.
-2. Call `list_profiles` with a `profile` to read its supported control IDs, defaults and allowed values.
+2. Call `list_profiles` with a `profile` to read its supported control IDs, defaults and allowed values. For libraries with a matching coverage report, the response also includes the selected model's material and attachment coverage.
 3. Call `render_selection` with the profile and a `view` of `stock` or `mod`. Optional arguments are `options` (control IDs mapped to values), `size` in pixels and `yaw` in degrees. The result contains the PNG, cache status, draw counts, per-request GPU uploads and elapsed milliseconds to complete the image.
 
 Keep the same MCP process for repeated switches. Removing the marker disables further tool calls and clears cached preview frames on the next request.
@@ -104,3 +104,13 @@ For a newly rendered image, `frame_build_ms` separates geometry loading and fram
 ### Compare against a recorded game session
 
 Run `python tools/perf/presentmon_report.py CAPTURE_DIRECTORY` from the repository to analyze an existing PresentMon recording offline. The report summarizes intervals between game presents for the selected process and swap chain. When paired cue and completion markers are available, it reports each marked window separately. Use `--phase LABEL START_S END_S` for a known interval without markers. A long interval identifies when a hitch occurred. Identifying the responsible asset requires additional evidence from that window.
+
+### Replay a recorded graphics event
+
+With an existing D3D11 RenderDoc capture, run the packaged console tool from PowerShell. Choose a new export folder for each result.
+
+```powershell
+& '.\ZZZ Frame Replay.exe' "$capture" --event last-draw --target 0 --output "$export" --qrenderdoc "$qrenderdoc"
+```
+
+The replay tool executes the captured GPU commands through a selected event. It saves the bound color target as `target.png` and the event ID, draw and resource details as `event.json`. Specify a numeric event ID to inspect an intermediate pass. The last draw may target an intermediate image. Captures describe one recorded state and have no timing guarantee for live switches. The source equivalent is `tools/ZZMIViewer/replay_rdc.py` with the same arguments.

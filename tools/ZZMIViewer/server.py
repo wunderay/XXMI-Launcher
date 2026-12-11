@@ -8,7 +8,7 @@ import stat
 import sys
 from time import perf_counter_ns
 
-from geometry import asset_path, assets_current, inspect_geometry, load_mesh
+from geometry import asset_path, assets_current, inspect_geometry, load_mesh, read_asset
 from render import Renderer
 from texture import load_texture
 
@@ -103,11 +103,14 @@ class MeshViewer:
         self.stock_dir = stock_dir
         self.profiles = {}
         self.models = {}
+        self.game_version = None
+        self.coverage = None
         if stock_dir is not None:
             catalog = asset_path(stock_dir, 'library.json')
             library = json.loads(catalog.read_text(encoding='utf-8'))
             self.profiles = library['profiles']
             self.models = library.get('models', {})
+            self.game_version = library.get('game_version')
         self.single_render = single_render
         self.renderer = None
         self.asset = None
@@ -255,6 +258,19 @@ class MeshViewer:
         except ValueError as error:
             return {'content': [message(str(error))], 'isError': True}
 
+    def stock_coverage(self, model):
+        if self.coverage is None:
+            report = {}
+            if self.stock_dir is not None:
+                try:
+                    report = json.loads(read_asset(self.stock_dir, 'stock-coverage.json', {'.json'}, 4 * 1024**2))
+                except FileNotFoundError:
+                    pass
+            if not isinstance(report, dict) or not isinstance(report.get('models', {}), dict):
+                raise ValueError('The stock coverage report must contain a model map.')
+            self.coverage = report.get('models', {}) if report.get('game_version') == self.game_version else {}
+        return self.coverage.get(model)
+
     def selection_tool(self, name, args):
         from switcher import Switcher, describe_control, measure_selection
 
@@ -273,10 +289,15 @@ class MeshViewer:
             for key in ([label] if label is not None else switcher.labels):
                 item = {'profile': key, 'model': switcher.model_id(key),
                         'stock': switcher.has_stock(key), 'mod': switcher.has_mod(key)}
+                if note := switcher.model(key).get('preview_note'):
+                    item['preview_note'] = note
                 if label is not None:
                     item['controls'] = [describe_control(option) for option in switcher.options(key)]
+                    if coverage := self.stock_coverage(item['model']):
+                        item['stock_coverage'] = coverage
                 profiles.append(item)
-            content = [message(json.dumps({'profiles': profiles}))]
+            content = [message(json.dumps({'game_version': self.game_version, 'pose': 'static',
+                                           'profiles': profiles}))]
         else:
             view = args.get('view')
             size, yaw, options = args.get('size', 512), args.get('yaw', 12), args.get('options', {})
@@ -292,6 +313,9 @@ class MeshViewer:
                     not -sys.float_info.max <= v <= sys.float_info.max for v in options.values()):
                 raise ValueError('Use finite numeric values for outfit controls.')
             png, record = measure_selection(switcher, label, view == 'stock', size, yaw, options)
+            record.update(game_version=self.game_version, pose='static')
+            if note := switcher.model(label).get('preview_note'):
+                record['preview_note'] = note
             content = [message(json.dumps(record)),
                        {'type': 'image', 'mimeType': 'image/png', 'data': base64.b64encode(png).decode('ascii')}]
         self.require_enabled()
