@@ -30,3 +30,25 @@ python tools/ZZMIViewer/gpu_memory.py --pid $targetPid --seconds 60 --output gpu
 ```
 
 CSV timestamps use the same Windows QPC clock as PresentMon's raw QPCTime. Align them with a recorded selection and the first complete frame. At 60 FPS, one frame lasts 16.67 ms. Record the selection-to-complete-model interval separately from frame cadence. Peaks are the highest sampled usage and can miss changes between reads. Each adapter entry covers physical node zero. The byte counts come from [Windows process video memory queries](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_queryvideomemoryinfo).
+
+## Measure repeated texture tiles on D3D11
+
+The offline benchmark accepts single-mip BC7 DDS inputs with dimensions divisible by 256 on supported Windows hardware. It packs byte-identical 256 × 256 tiles once per texture, maps them back to every original position, and verifies all compressed blocks by reading them back from the GPU. The report separates preparation, upload to a GPU completion fence, and a compute pass sampling already-loaded textures.
+
+Set `$files` to an array of the original DDS paths in the desired order. Use a new filename for each report and pack. Run the two measurements in fresh processes with the same ordered inputs.
+
+```powershell
+python tools/perf/bench_bc7_tiles.py --mode dense --report dense.json @files
+python tools/perf/bench_bc7_tiles.py --mode prepare --pack pages.zip --report preparation.json @files
+python tools/perf/bench_bc7_tiles.py --mode packed --pack pages.zip --report packed.json @files
+```
+
+The packed measurement reads the tile payload and its verified mapping during the timed preload. It checks the original DDS hashes and full GPU readback afterward. This experiment operates on a separate D3D11 device. Timing a whole model switch also requires its geometry, material setup, draw and first complete frame.
+
+To measure the cost of doing the GPU work over several menu frames, use the same prepared pack and original files with the paced uploader.
+
+```powershell
+python tools/perf/bench_bc7_ticks.py --pack pages.zip --budget-mib 4 --map-pages 128 --hz 60 --report paced.json @files
+```
+
+The upload limit controls the number of physical texture bytes added in an update. The separate mapping limit controls how many virtual tiles can be assigned to their final positions in that update. The report includes the longest update through GPU completion, total lead time until every texture can be used, and sampled process GPU memory. The initial pack read occurs before the first update and has its own timing.
