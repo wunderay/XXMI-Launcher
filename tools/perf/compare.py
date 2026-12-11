@@ -17,6 +17,7 @@ otherwise both run with this interpreter.
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -81,7 +82,10 @@ def measure(src: Path, mods: Path, game_mods: Path, runs: int, python=None) -> d
 
     # Each version as it behaves: with the launcher's prefetch where the version has one
     game = [python, PERF / 'simulate_game_load.py', game_mods / 'ZZMI', '--cold', '--boot-delay', '2', '--repeat', '5']
-    if (src / 'core' / 'mod_prefetch.py').is_file():
+    config_source = src / 'core' / 'packages' / 'launcher_package.py'
+    if ((src / 'core' / 'mod_prefetch.py').is_file() and config_source.is_file()
+            and re.search(r'^\s*prefetch_mod_files:\s*bool\s*=\s*True\b',
+                          config_source.read_text(encoding='utf-8'), re.MULTILINE)):
         game.append('--prefetch')
     values['game_load_cold_s'] = run_json(game, env)['median_load_s']
 

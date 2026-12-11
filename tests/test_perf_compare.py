@@ -85,8 +85,8 @@ class ExitStatusTests(unittest.TestCase):
                 mock.patch.dict(compare.os.environ, {}, clear=False), mock.patch('builtins.print'):
             compare.os.environ.pop('GITHUB_STEP_SUMMARY', None)
             self.assertEqual(compare.main(), 0)
-        self.assertEqual(str(interleaved.call_args.kwargs['base_python']), '/venvs/base/bin/python')
-        self.assertEqual(str(interleaved.call_args.kwargs['head_python']), '/venvs/head/bin/python')
+        self.assertEqual(interleaved.call_args.kwargs['base_python'], Path('/venvs/base/bin/python'))
+        self.assertEqual(interleaved.call_args.kwargs['head_python'], Path('/venvs/head/bin/python'))
 
     def test_a_failing_benchmark_raises_instead_of_passing(self):
         failed = SimpleNamespace(returncode=1, stdout='{"x": 1}', stderr='boom')
@@ -142,12 +142,18 @@ class MeasureCommandTests(unittest.TestCase):
             with self.subTest(benchmark=name):
                 self.assertEqual(calls[name][1]['PYTHONPATH'], str(src))
 
-    def test_prefetch_is_simulated_only_for_versions_that_have_it(self):
+    def test_prefetch_is_simulated_only_when_enabled_by_default(self):
         with tempfile.TemporaryDirectory() as root:
             src = Path(root) / 'src' / 'xxmi_launcher'
             (src / 'core').mkdir(parents=True)
             self.assertNotIn('--prefetch', self.measure(src)['simulate_game_load.py'][0])
             (src / 'core' / 'mod_prefetch.py').write_text('', encoding='utf-8')
+            package_dir = src / 'core' / 'packages'
+            package_dir.mkdir()
+            config = package_dir / 'launcher_package.py'
+            config.write_text('    prefetch_mod_files: bool = False\n', encoding='utf-8')
+            self.assertNotIn('--prefetch', self.measure(src)['simulate_game_load.py'][0])
+            config.write_text('    prefetch_mod_files: bool = True\n', encoding='utf-8')
             self.assertIn('--prefetch', self.measure(src)['simulate_game_load.py'][0])
 
 
