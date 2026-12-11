@@ -126,3 +126,5 @@ To rebuild this particular sample from the 3.4 archive and a compatible stock in
 ```powershell
 python tools/ZZMIViewer/prepare_clip.py --game-dir "$game" --reader "$reader" --dotnet "$dotnet" --work-dir "$cache" --index-dir "$stockIndex" --archive 97381107.blk --mesh Avatar_Female_Size03_Trigger_LOD3 --clip Avatar_Female_Size03_Trigger_Ani_MainCity_Sprint_Loop --preview-groups 0 1 2 --follow-path Bip001 --output "$newDirectory"
 ```
+
+To locate other source clips, run `python tools/ZZMIViewer/inventory_animations.py lookup "$clipIndex" Evelyn MainCity_Run_Loop --limit 1` with the prepared `animation-clips.json.gz`. Each result identifies its archive layer, block and PathID. The 3.4 inventory preserves distinct occurrences of the same clip name in shipped and patched blocks. A matching record still requires a compatible mesh, skeleton and set of animation tracks for playback.
