@@ -26,7 +26,7 @@ The viewer keeps one mesh and texture ready for additional views. It checks the 
 
 - **3DMigoto export.** Provide a triangle-list `.fmt` file with matching `.vb` and `.ib` files, such as `Anby/Body.fmt`. The layout must specify a slot-0 float32 POSITION0, its byte offset and stride, and 16-bit or 32-bit unsigned indices. Textured previews read slot-0 TEXCOORD0 in `R32G32_FLOAT` or `R16G16_FLOAT`.
 - **ZZMI split buffers.** Inspect a local `.ini` to list resource candidates, then supply the exact section names as `position_resource` and `index_resource`. The position buffer must start each vertex with float32 XYZ. For a textured preview, also supply the `uv_resource`, `uv_format`, and the known byte offset `uv_offset` of TEXCOORD0. Resource filenames must be local to the asset directory.
-- **Base color.** Pass the mesh part's root-relative diffuse filename as `texture`. Mesh buffers, PNGs and JPEGs are limited to 64 MiB. DDS textures can be up to 128 MiB and 8192 × 8192 pixels. The renderer downsamples oversized DDS maps to a maximum of 4096 × 4096 for preview.
+- **Base color.** Pass the mesh part's root-relative diffuse filename as `texture`. Mesh buffers, PNGs and JPEGs are limited to 64 MiB. DDS textures can be up to 128 MiB and 8192 × 8192 pixels. The decoded fallback downsamples oversized DDS maps to a maximum of 4096 × 4096. Supported Windows drivers upload BC7 at native resolution.
 
 ## Render an outfit
 
@@ -68,3 +68,21 @@ python prepare_stock.py --game-dir "$game" --mods-dir "$mods" --component-dir "$
 ```
 
 Component metadata can be supplied as character-named JSON files or as the original PlayerCharacterData directory. Sources for the reader and component tables are [AnimeStudio](https://github.com/EIHRTeam/AnimeStudio) and [ZZ-Model-Importer-Assets](https://github.com/leotorrez/ZZ-Model-Importer-Assets).
+
+## Run the standalone agent switcher
+
+On Windows, build with Python 3.12 using the viewer requirements, PyInstaller 6.20.0 and pyinstaller-hooks-contrib 2026.5. Run `tools/ZZMIViewer/build-viewer.ps1 -Python <python.exe> -ModsDirectory <mods> -StockDirectory <prepared-library>`. The output is under `!BUILD/ZZZ Viewer/bin/ZZZ Viewer/`. The executable loads its folders from the adjacent `viewer.local.json`, the command line or a folder picker.
+
+Search for an agent and select an outfit. Page Up and Page Down move between entries. The grave key switches between the mod and stock. Controls listed for an outfit come from supported numeric cycles in its INI. A new selection replaces pending preview work. The viewer displays completed images and checks their source files before reusing them.
+
+Use `--stock-model Robin` when preparing a library to include Robin without a mod. The 3.4 importer includes a version-specific mesh and material map for Robin, Jane and Nicole. Robin's hair atlas is inferred from the available materials and UV comparisons. Nicole's stock preview uses the exported LOD3 body, trim, hair and face.
+
+On Windows drivers with BPTC support, BC7 DDS maps upload at their authored dimensions, transfer function and mip levels. The decoded fallback limits large DDS previews to 4096 pixels on each side. The viewer still uses its own lighting, camera, static pose and silhouette outline.
+
+### Measure a route or compare reference frames
+
+Run the executable with `--step "stock:Robin" --step "mod:Trigger-Mecha v1.0" --step "stock:Robin" --report results.json --frames-dir frames`. Each step records elapsed time to complete PNG pixels, mesh and texture bytes uploaded, the draw count and a pixel digest. Repeated visits report whether the rendered pixels match. Use `--fresh` to bypass the completed-image cache. OS file caches and driver caches may remain warm.
+
+A JSON `--route-file` accepts an array of step strings or objects with a `step` and an `options` object. Each option key is the control's INI source, a vertical bar, and its variable name. The report lists available controls and values. Pass `--reference-dir` containing corresponding `001.png`, `002.png` and subsequent images at the same viewport to measure RGB differences. A pixel mismatch or missing reference produces a nonzero exit code. Exact comparisons require matching camera, pose, lighting and content.
+
+Elapsed times cover this offline renderer. The game uses a separate streaming pipeline, animation, shader state and presentation path. A cached preview measures image reuse. Use a fresh route for comparing changes to meshes and textures.
