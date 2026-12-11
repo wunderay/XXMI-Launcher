@@ -42,6 +42,92 @@ POSITIONS = [(-1, -1, 0), (1, -1, 0), (0, 1, 0), (500, 500, 500)]
 UV = [(0, 1), (1, 1), (0.5, 0), (0, 0)]
 
 
+@unittest.skipUnless(find_spec('numpy') and find_spec('PIL'), 'Optional viewer dependencies are unavailable.')
+class SharedTextureProfileTests(unittest.TestCase):
+    def test_hair_variants_and_section_boundaries(self):
+        with patch.object(sys, 'path', [str(SERVER.parent), *sys.path]):
+            from diagnostics import conditional_findings
+            from stock_profiles import commands
+
+            lines = ['if $hair == 1', 'ps-t3 = ResourceGray', 'else if $hair == 0',
+                     'ps-t3 = ResourceRed', 'endif', 'drawindexed = 3, 0, 0']
+            self.assertEqual(list(conditional_findings('[Hair]\n'+'\n'.join(lines), 'hair.ini')), [])
+            for color, texture in [(0, 'resourcered'), (1, 'resourcegray')]:
+                draws = list(commands({'hair':lines}, 'hair', {'vars':{'$hair':color}}))
+                self.assertEqual(draws[0][1]['ps-t3'], texture)
+            lines[2] = 'if $hair == 0'
+            findings = list(conditional_findings('[Hair]\n'+'\n'.join(lines)+'\n[Other]', 'hair.ini'))
+            self.assertEqual([f[1] for f in findings], ['unclosed_if'])
+
+    def test_whole_mesh_skip_follows_outfit_selection(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(sys, 'path', [str(SERVER.parent), *sys.path]):
+            from stock_profiles import mod_draws
+
+            root = Path(temp)
+            slots = {'12345678': {'component_name': 'Cape', 'object_indexes': [0, 18]}}
+            for stock, expected in [(0, {('Cape', 0), ('Cape', 1)}), (1, set())]:
+                ini = {
+                    'constants': [f'global persist $stock = {stock}'],
+                    'textureoverridecape': ['hash = 12345678', 'if !$stock', 'handling = skip', 'endif'],
+                }
+                draws, covered = mod_draws(root, root / 'cape.ini', ini, slots)
+                self.assertEqual(draws, [])
+                self.assertEqual(covered, expected)
+
+    def test_shared_materials_and_companion_receipts(self):
+        import hashlib
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(sys, 'path', [str(SERVER.parent), *sys.path]):
+            from prepare_stock import compile_library, slot_overrides
+            from stock_profiles import profiles
+
+            install = Path(temp).resolve()
+            root = install / 'Mods'
+            folder = root / 'Demo'
+            folder.mkdir(parents=True)
+            (folder / 'BodyPosition.buf').write_bytes(bytes(120))
+            (folder / 'BodyTexcoord.buf').write_bytes(bytes(60))
+            (folder / 'BodyA.ib').write_bytes(struct.pack('<III', 0, 1, 2))
+            (folder / 'body.dds').touch()
+            (install / 'outside.dds').touch()
+            (install / 'config.ini').write_text('game_version=1\n')
+            provider = folder / 'maps.ini'
+            provider.write_text('namespace=Demo\\Maps\n[ResourceColor]\nfilename=body.dds\n'
+                                '[ResourceOutside]\nfilename=../../outside.dds\n'
+                                '[ResourceConflict]\nfilename=body.dds\n')
+            (folder / 'extra.ini').write_text('namespace=Demo\\Maps\n[ResourceConflict]\nfilename=body.dds\n')
+            (folder / 'DISABLEDmaps.ini').write_text('namespace=Demo\\Maps\n[ResourceColor]\nfilename=body.dds\n')
+            (folder / 'model.ini').write_text(
+                '[ResourceBodyPosition]\nstride=40\nfilename=BodyPosition.buf\n'
+                '[ResourceBodyTexcoord]\nstride=20\nfilename=BodyTexcoord.buf\n'
+                '[ResourceBodyAIB]\nformat=DXGI_FORMAT_R32_UINT\nfilename=BodyA.ib\n'
+                '[TextureOverrideBody]\nhash=12345678\nmatch_first_index=0\nib=ResourceBodyAIB\n'
+                'Resource\\ZZMI\\Diffuse = ref Resource\\DEMO\\Maps\\COLOR\n'
+                'Resource\\ZZMI\\LightMap = ref Resource\\Demo\\Maps\\Outside\n'
+                'Resource\\ZZMI\\NormalMap = ref Resource\\Demo\\Maps\\Conflict\ndrawindexed=3,0,0\n')
+            component_dir = install / 'components'
+            component_dir.mkdir()
+            slot = dict(ib='12345678', component_name='Body', object_indexes=[0])
+            (component_dir / 'Demo.json').write_text(json.dumps([slot]))
+            slots = {slot['ib']: slot}
+            shared = {}
+            _, entries = profiles(root, {'Demo': slots}, shared)['Demo']
+            used = set()
+            self.assertEqual(slot_overrides(entries, slots, root, shared_textures=shared, dependencies=used),
+                             {('Body', 0, 'diffuse'): 'Demo/body.dds'})
+            self.assertEqual(used, {provider})
+            game = SimpleNamespace(game=install, objects={'Mesh': {}}, export=lambda kind, names: {})
+            result = compile_library(game, root, component_dir, install / 'out', {})['Demo']
+            part, = result['parts']
+            self.assertEqual(part['texture'], 'Demo/body.dds')
+            self.assertNotIn('normal_map', part)
+            self.assertNotIn('light_map', part)
+            self.assertEqual(result['sources'], ['Demo/model.ini', 'Demo/maps.ini'])
+            for name in result['sources']:
+                self.assertEqual(result['source_hashes'][name], hashlib.sha256((root / name).read_bytes()).hexdigest())
+
+
 class ZZMIViewerTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -84,7 +170,8 @@ class ZZMIViewerTests(unittest.TestCase):
         responses = [json.loads(line) for line in process.stdout.splitlines()]
         self.assertEqual([response['id'] for response in responses], [1, 2, 3])
         self.assertEqual(responses[0]['result']['protocolVersion'], '2025-06-18')
-        self.assertEqual([tool['name'] for tool in responses[1]['result']['tools']], ['inspect_mesh', 'render_mesh'])
+        self.assertEqual({tool['name'] for tool in responses[1]['result']['tools']},
+                         {'inspect_mesh', 'render_mesh', 'render_model', 'diagnose_mods'})
         self.assertEqual(json.loads(responses[2]['result']['content'][0]['text'])['index_candidates'], ['ResourceBodyIndex'])
         self.marker.unlink()
         self.assertTrue(self.ask('inspect_mesh', source='mod.ini')['isError'])
@@ -99,6 +186,57 @@ class ZZMIViewerTests(unittest.TestCase):
         except (NotImplementedError, OSError):
             return
         self.assertTrue(self.ask('inspect_mesh', source='link.ini')['isError'])
+
+    def test_stock_scene_moves_with_selected_folders(self):
+        import shutil
+        self.marker.touch()
+        cache = self.directory / 'prepared'
+        cache.mkdir()
+        for ext in ('fmt', 'ib', 'vb'):
+            shutil.copyfile(self.directory / ('Mesh.' + ext), cache / ('face.' + ext))
+        lib = {'profiles': {'example': {'sources': ['Mesh.fmt'], 'parts': [{'source': 'Mesh.fmt'}],
+                                        'stock': [{'source': '@stock/face.fmt'}]}}}
+        (cache / 'library.json').write_text(json.dumps(lib))
+        moved = self.directory / 'moved-library'
+        cache.rename(moved)
+        viewer = self.server['MeshViewer'](self.directory, stock_dir=moved)
+        parts, count = viewer.complete_model({'parts': [{'source': 'Mesh.fmt'}]})
+        self.assertEqual(count, 1)
+        self.assertEqual(viewer.asset_location(parts[-1]['source']), (moved, 'face.fmt'))
+        self.assertEqual(viewer.complete_model({'mod': 'example', 'include_stock': False}),
+                         ([{'source': 'Mesh.fmt'}], 0))
+        if find_spec('numpy'):
+            mesh, _ = viewer.mesh_and_texture('@stock/face.fmt', {}, {})
+            self.assertEqual(len(mesh.indices), 3)
+            self.assertIs(mesh, viewer.mesh_and_texture('@stock/face.fmt', {}, {})[0])
+        with self.assertRaisesRegex(ValueError, 'Unknown mod'):
+            viewer.complete_model({'mod': '../unknown'})
+
+    @unittest.skipUnless(find_spec('numpy'), 'NumPy is required for geometry diagnostics.')
+    def test_diagnostics_report_broken_draw_and_continue(self):
+        self.marker.touch()
+        self.viewer.profiles = {
+            'clean': {'sources': ['mod.ini'], 'parts': [{'source': 'Mesh.fmt'}], 'stock': []},
+            'broken': {'sources': ['mod.ini'], 'parts': [{'source': 'Mesh.fmt', 'index_count': 12}], 'stock': []}}
+        with patch.object(sys, 'path', [str(SERVER.parent), *sys.path]):
+            response = self.ask('diagnose_mods')
+            report = json.loads(response['content'][0]['text'])
+            self.assertEqual(report['status_counts'], {'error': 1, 'passed': 1})
+            self.assertEqual(report['profiles']['broken']['findings'][0]['code'], 'invalid_draw')
+            (self.directory / 'Mesh.ib').write_bytes(struct.pack('<3H', 0, 0, 0))
+            report = json.loads(self.ask('diagnose_mods', mod='clean')['content'][0]['text'])
+            self.assertEqual(report['profiles']['clean']['findings'][0]['code'], 'collapsed_draw')
+
+    @unittest.skipUnless(find_spec('numpy'), 'NumPy is required for geometry diagnostics.')
+    def test_diagnostics_locate_damaged_headers_and_optional_files(self):
+        self.marker.touch()
+        with (self.directory / 'mod.ini').open('a') as output:
+            output.write('ResourceMissingBracket]\n[ResourceOptional]\nfilename = glow.dds\n')
+        self.viewer.profiles = {'outfit': {'sources': ['mod.ini'], 'parts': [{'source': 'Mesh.fmt'}], 'stock': []}}
+        with patch.object(sys, 'path', [str(SERVER.parent), *sys.path]):
+            result = json.loads(self.ask('diagnose_mods')['content'][0]['text'])['profiles']['outfit']
+        self.assertEqual({f['code']: f['severity'] for f in result['findings']},
+                         {'malformed_section': 'error', 'missing_declared_file': 'review'})
 
     @unittest.skipUnless(find_spec('numpy'), 'Optional NumPy viewer dependency is unavailable.')
     def test_loads_fmt_and_ini_geometry_uv_and_indexed_bounds(self):
@@ -122,6 +260,65 @@ class ZZMIViewerTests(unittest.TestCase):
         result = self.ask('inspect_mesh', source='Mesh.fmt')
         self.assertTrue(result['isError'])
         self.assertIn('outside the vertex buffer', result['content'][0]['text'])
+
+    @unittest.skipUnless(find_spec('numpy'), 'Optional NumPy viewer dependency is unavailable.')
+    def test_drawindexed_subset_and_signed_base_vertex(self):
+        self.marker.touch()
+        (self.directory / 'Mesh.ib').write_bytes(struct.pack('<6H', 0, 1, 2, 1, 2, 3))
+        args = dict(source='Mesh.fmt', first_index=3, index_count=3, base_vertex=-1)
+        result = self.ask('inspect_mesh', **args)
+        self.assertFalse(result.get('isError'), result)
+        self.assertEqual(json.loads(result['content'][0]['text'])['bounds'][1], [1, 1, 0])
+        for changes in [dict(base_vertex=-2), dict(index_count=6), dict(first_index=-1)]:
+            self.assertTrue(self.ask('inspect_mesh', **(args | changes))['isError'])
+
+    @unittest.skipUnless(all(find_spec(name) for name in ('numpy', 'moderngl', 'glcontext', 'PIL')),
+                         'Optional offscreen viewer dependencies are unavailable.')
+    def test_materials_cutouts_and_model_depth(self):
+        from PIL import Image
+
+        self.marker.touch()
+        def paint(name, rgba):
+            Image.new('RGBA', (4, 4), rgba).save(self.directory / name)
+        paint('FrontDiffuse.png', (128, 128, 128, 0))
+        paint('Rear.png', (0, 245, 12, 255))
+        # Move the front triangle toward the Y-up camera, keeping the UVs.
+        (self.directory / 'Front.fmt').write_text(FMT)
+        (self.directory / 'Front.ib').write_bytes((self.directory / 'Mesh.ib').read_bytes())
+        (self.directory / 'Front.vb').write_bytes(b''.join(
+            struct.pack('<I2e3f', 0, *uv, x, y, z + .2) for (x, y, z), uv in zip(POSITIONS, UV)))
+        front = dict(source='Front.fmt', texture='FrontDiffuse.png')
+        rear = dict(source='Mesh.fmt', texture='Rear.png')
+        camera = dict(size=128, yaw=0, pitch=0, light_yaw=0, light_pitch=0)
+        def pixel(name, **args):
+            result = self.ask(name, **args, **camera)
+            if result.get('isError') and 'Could not start the standalone OpenGL' in result['content'][0]['text']:
+                self.skipTest('Offscreen context unavailable')
+            self.assertFalse(result.get('isError'), result)
+            with Image.open(BytesIO(base64.b64decode(result['content'][1]['data']))) as im:
+                return im.getpixel((64, 64)), json.loads(result['content'][0]['text'])
+        for order in ([front, rear], [rear, front]):
+            center, _ = pixel('render_model', parts=order)
+            self.assertLessEqual(max(abs(x - 128) for x in center), 2)
+        cutout, _ = pixel('render_model', parts=[dict(front, alpha_cutoff=.5), rear])
+        self.assertGreater(cutout[1], 235)
+        projection = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, .3, 0, 0, 0, 1]
+        for reversed_depth in (False, True):
+            result = self.ask('render_model', parts=[front, rear], object_to_clip=projection, reverse_z=reversed_depth,
+                              width=256, height=128, **camera)
+            self.assertFalse(result.get('isError'), result)
+            with Image.open(BytesIO(base64.b64decode(result['content'][1]['data']))) as im:
+                self.assertEqual(im.size, (256, 128))
+                self.assertEqual(im.getpixel((128, 64))[1] > 235, not reversed_depth)
+        original, meta = pixel('render_mesh', **front)
+        self.assertEqual(meta['maps'], ['base_color'])
+        paint('FrontNormalMap.png', (255, 128, 0, 255))
+        bumped, meta = pixel('render_mesh', **front)
+        self.assertIn('normal_map', meta['maps'])
+        self.assertFalse(meta['cache_hit'])
+        self.assertLess(bumped[1], original[1] - 8)
+        plain, _ = pixel('render_mesh', **front, auto_maps=False)
+        self.assertEqual(plain, original)
 
     @unittest.skipUnless(all(find_spec(name) for name in ('numpy', 'moderngl', 'glcontext', 'PIL')),
                          'Optional offscreen viewer dependencies are unavailable.')

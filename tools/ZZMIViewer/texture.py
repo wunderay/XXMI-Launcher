@@ -8,7 +8,7 @@ from geometry import read_asset
 
 MAX_TEXTURE_BYTES = 64 * 1024 * 1024
 MAX_TEXTURE_PIXELS = 4096 * 4096
-TEXTURE_FORMATS = {'.dds': 'DDS', '.png': 'PNG'}
+TEXTURE_FORMATS = {'.dds': 'DDS', '.png': 'PNG', '.jpg': 'JPEG', '.jpeg': 'JPEG'}
 
 
 def load_texture(root: Path, source: str, *, versions=None):
@@ -19,12 +19,18 @@ def load_texture(root: Path, source: str, *, versions=None):
         raise ValueError('Install the optional viewer requirements to decode textures.') from error
 
     if not isinstance(source, str) or (expected := TEXTURE_FORMATS.get(Path(source).suffix.lower())) is None:
-        raise ValueError('Select a local DDS or PNG base-color texture.')
-    contents = read_asset(root, source, TEXTURE_FORMATS, MAX_TEXTURE_BYTES, versions)
+        raise ValueError('Select a local DDS, PNG or JPEG texture.')
+    # High-resolution character packs include 8K block-compressed DDS maps.
+    dds = expected == 'DDS'
+    limit = 128 * 1024 * 1024 if dds else MAX_TEXTURE_BYTES
+    contents = read_asset(root, source, TEXTURE_FORMATS, limit, versions)
     try:
         with Image.open(BytesIO(contents), formats=[expected]) as texture:
-            if not 0 < texture.width * texture.height <= MAX_TEXTURE_PIXELS:
-                raise ValueError('The texture exceeds the 16-megapixel preview limit.')
+            pixels = texture.width * texture.height
+            if not 0 < pixels <= (8192 ** 2 if dds else MAX_TEXTURE_PIXELS):
+                raise ValueError('The texture exceeds the preview pixel limit.')
+            if pixels > MAX_TEXTURE_PIXELS:
+                texture.thumbnail((4096, 4096), Image.Resampling.BOX)
             return texture.convert('RGBA')
     except (UnidentifiedImageError, Image.DecompressionBombError, NotImplementedError, OSError) as error:
-        raise ValueError(f'Could not decode the {expected} base-color texture: {error}') from error
+        raise ValueError(f'Could not decode the {expected} texture: {error}') from error

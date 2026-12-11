@@ -1,44 +1,18 @@
-"""GPU-backed, offscreen geometry previews with neutral diagnostic lighting."""
+"""Offscreen character and diagnostic previews using an OpenGL 3.3 context."""
 
 from contextlib import ExitStack
 from io import BytesIO
 import math
+from pathlib import Path
 import sys
 
 
-VERTEX_SHADER = """
-#version 330
-in vec3 position;
-in vec2 texcoord;
-uniform vec3 center;
-uniform float scale;
-uniform vec3 right;
-uniform vec3 up;
-uniform vec3 toward_camera;
-out vec3 surface;
-out vec2 uv;
-void main() {
-    vec3 p = (position - center) * scale;
-    surface = vec3(dot(p, right), dot(p, up), -dot(p, toward_camera));
-    uv = texcoord;
-    gl_Position = vec4(surface, 1.0);
-}
-"""
-
-FRAGMENT_SHADER = """
-#version 330
-in vec3 surface;
-in vec2 uv;
-uniform sampler2D base_color;
-uniform bool textured;
-out vec4 color;
-void main() {
-    vec3 normal = normalize(cross(dFdx(surface), dFdy(surface)));
-    float diffuse = abs(dot(normal, normalize(vec3(-0.35, 0.65, 0.68))));
-    vec3 albedo = textured ? texture(base_color, uv).rgb : vec3(0.34, 0.63, 0.84);
-    color = vec4(albedo * (0.33 + 0.67 * diffuse), 1.0);
-}
-"""
+def camera_basis(yaw, pitch, axis):
+    y, p = map(math.radians, (yaw, pitch))
+    sy, cy, sp, cp = math.sin(y), math.cos(y), math.sin(p), math.cos(p)
+    if axis == 'z':
+        return (cy, sy, 0), (-sy * sp, cy * sp, cp), (sy * cp, -cy * cp, sp)
+    return (cy, 0, -sy), (-sy * sp, cp, -cy * sp), (sy * cp, sp, cy * cp)
 
 
 class Renderer:
@@ -48,85 +22,140 @@ class Renderer:
             from PIL import Image
         except ImportError as error:
             raise ValueError('Install the optional viewer requirements to render a mesh.') from error
-
-        self.gl = moderngl
-        self.image = Image
+        self.gl, self.image = moderngl, Image
         try:
             options = {'backend': 'egl'} if sys.platform.startswith('linux') else {}
             self.context = moderngl.create_standalone_context(require=330, **options)
-            self.program = self.context.program(vertex_shader=VERTEX_SHADER, fragment_shader=FRAGMENT_SHADER)
+            folder = Path(__file__).parent
+            self.program = self.context.program(vertex_shader=(folder / 'character.vert').read_text(),
+                                                fragment_shader=(folder / 'character.frag').read_text())
         except (moderngl.Error, OSError) as error:
             raise ValueError(f'Could not start the standalone OpenGL 3.3 renderer: {error}') from error
         self.device = self.context.info['GL_RENDERER']
         self.assets = ExitStack()
-        self.mesh = self.texture = self.vao = self.sampled = None
+        self.textures = ExitStack()
+        self.mesh = self.material = self.vao = None
+        self.samplers = {}
 
     def release_assets(self):
         self.assets.close()
-        self.mesh = self.texture = self.vao = self.sampled = None
+        self.textures.close()
+        self.mesh = self.material = self.vao = None
+        self.samplers = {}
 
-    def _upload(self, mesh, texture):
-        if mesh is self.mesh and texture is self.texture:
+    def _upload(self, mesh, material):
+        if material and mesh.uv is None:
+            raise ValueError('Material textures require supported TEXCOORD0 data.')
+        if mesh is self.mesh and material is self.material:
             return
-        self.release_assets()
+        if mesh is not self.mesh:
+            self._upload_mesh(mesh)
+        if material is not self.material:
+            self._upload_material(material)
+
+    def _upload_mesh(self, mesh):
         with ExitStack() as resources:
-            vertex_buffer = self.context.buffer(mesh.positions)
-            resources.callback(vertex_buffer.release)
-            index_buffer = self.context.buffer(mesh.indices)
-            resources.callback(index_buffer.release)
-            attributes = [(vertex_buffer, '3f', 'position')]
-            sampled = None
-            if texture is not None:
-                uv_buffer = self.context.buffer(mesh.uv)
-                resources.callback(uv_buffer.release)
-                attributes.append((uv_buffer, '2f', 'texcoord'))
-                sampled = self.context.texture(texture.size, components=4, data=texture.tobytes())
-                resources.callback(sampled.release)
-            vao = self.context.vertex_array(
-                self.program, attributes, index_buffer=index_buffer, index_element_size=mesh.indices.itemsize,
-            )
+            def buffer(data):
+                resource = self.context.buffer(data)
+                resources.callback(resource.release)
+                return resource
+            index = buffer(mesh.indices)
+            attrs = [(buffer(mesh.positions), '3f', 'position')]
+            for values, layout, name in [(mesh.normals, '3f', 'normal'), (mesh.tangents, '4f', 'tangent'),
+                                         (mesh.uv, '2f', 'texcoord')]:
+                if values is not None:
+                    attrs.append((buffer(values), layout, name))
+            vao = self.context.vertex_array(self.program, attrs, index_buffer=index, index_element_size=mesh.indices.itemsize)
             resources.callback(vao.release)
+            self.assets.close()
             self.assets = resources.pop_all()
-        self.vao, self.sampled, self.mesh, self.texture = vao, sampled, mesh, texture
+        self.vao, self.mesh = vao, mesh
 
-    def render(self, mesh, *, texture=None, size=512, yaw=20.0, pitch=12.0):
-        if (type(size) is not int or not 128 <= size <= 1024 or
-                type(yaw) not in {int, float} or type(pitch) not in {int, float} or
-                not -360 <= yaw <= 360 or not -89 <= pitch <= 89):
-            raise ValueError('Use an image size of 128–1024, yaw of −360 to 360 and pitch of −89 to 89 degrees.')
-        if texture is not None and mesh.uv is None:
-            raise ValueError('A base-color preview requires supported TEXCOORD0 data.')
+    def _upload_material(self, material):
+        with ExitStack() as resources:
+            samplers = {}
+            for slot, name in enumerate(('base_color', 'normal_map', 'light_map', 'material_map')):
+                image = material.get(name)
+                if image is None:
+                    continue
+                # Decode diffuse sRGB in hardware before filtering. Packed masks stay linear.
+                internal = 0x8C43 if name == 'base_color' else 0x8058
+                tex = self.context.texture(image.size, 4, image.tobytes(), internal_format=internal)
+                resources.callback(tex.release)
+                tex.build_mipmaps()
+                tex.filter = self.gl.LINEAR_MIPMAP_LINEAR, self.gl.LINEAR
+                samplers[slot] = tex
+            self.textures.close()
+            self.textures = resources.pop_all()
+        self.samplers, self.material = samplers, material
 
-        yaw, pitch = map(math.radians, (yaw, pitch))
-        sy, cy, sp, cp = math.sin(yaw), math.cos(yaw), math.sin(pitch), math.cos(pitch)
-        center = tuple((float(low) + float(high)) * 0.5 for low, high in zip(mesh.minimum, mesh.maximum))
-        diagonal = math.dist(tuple(map(float, mesh.minimum)), tuple(map(float, mesh.maximum)))
+    def render(self, mesh, *, material=None, texture=None, alpha_cutoff=0, **camera):
+        if material is None:
+            material = {'base_color': texture} if texture is not None else {}
+        return self.render_parts([(mesh, material, alpha_cutoff)], mesh.minimum, mesh.maximum, mesh.up_axis, **camera)
+
+    def render_parts(self, parts, minimum, maximum, axis, *, size=512, yaw=20.0, pitch=12.0,
+                     up_axis=None, shading='character', light_yaw=-30, light_pitch=38, outline=1,
+                     object_to_clip=None, reverse_z=False, width=None, height=None):
+        from PIL import ImageFilter
+        def angle(value, low, high):
+            return type(value) in (float, int) and low <= value <= high
+        if (type(size) is not int or not 128 <= size <= 1024 or not angle(yaw, -360, 360)
+                or not angle(pitch, -89, 89) or not angle(light_yaw, -360, 360) or not angle(light_pitch, -90, 90)
+                or up_axis not in (None, 'y', 'z') or shading not in ('character', 'neutral')
+                or type(outline) is not int or not 0 <= outline <= 3):
+            raise ValueError('Invalid image size, camera, lighting, outline or shading setting.')
+        axis = up_axis or axis
+        width = size if width is None else width
+        height = size if height is None else height
+        if (not all(type(v) is int and 128 <= v <= 2048 for v in (width, height))
+                or type(reverse_z) is not bool or (reverse_z and object_to_clip is None)):
+            raise ValueError('Use dimensions of 128–2048 pixels and a draw matrix for reversed depth.')
+        if object_to_clip is not None:
+            if (not isinstance(object_to_clip, (list, tuple)) or len(object_to_clip) != 16
+                    or not all(angle(value, -1e30, 1e30) for value in object_to_clip)):
+                raise ValueError('Specify 16 finite row-major Direct3D object-to-clip matrix values.')
+            # OpenGL uniforms consume columns. Input multiplies a column position on its right.
+            self.program['object_to_clip'].value = tuple(object_to_clip[i * 4 + j] for j in range(4) for i in range(4))
+        center = tuple((float(lo) + float(hi)) / 2 for lo, hi in zip(minimum, maximum))
+        diagonal = math.dist(minimum, maximum)
         if not 1e-30 <= diagonal <= 1e30:
             raise ValueError('The indexed mesh bounds are degenerate or outside the preview scale.')
-        constants = {
-            'center': center, 'scale': 1.8 / diagonal,
-            'right': (cy, 0.0, -sy), 'up': (-sy * sp, cp, -cy * sp), 'toward_camera': (sy * cp, sp, cy * cp),
-            'textured': texture is not None, 'base_color': 0,
-        }
-
+        right, up, toward = camera_basis(yaw, pitch, axis)
+        constants = dict(center=center, scale=1.86 / diagonal, right=right, up=up, toward_camera=toward,
+                         light_dir=camera_basis(light_yaw, light_pitch, axis)[2], character=shading == 'character',
+                         base_color=0, normal_map=1, light_map=2, material_map=3,
+                         use_draw_matrix=object_to_clip is not None, reverse_z=reverse_z,
+                         aspect_scale=(min(width, height) / width, min(width, height) / height))
+        frame_size = (width * 2, height * 2)
         try:
-            self._upload(mesh, texture)
-            if self.sampled is not None:
-                self.sampled.use()
-            framebuffer = self.context.simple_framebuffer((size, size), components=3)
-            try:
-                framebuffer.use()
-                framebuffer.clear(0.11, 0.13, 0.16)
-                self.context.enable(self.gl.DEPTH_TEST)
+            with ExitStack() as frame:
+                target = self.context.simple_framebuffer(frame_size, components=4)
+                frame.callback(target.release)
+                target.use()
+                target.clear(0, 0, 0, 0)
+                self.context.enable_only(self.gl.DEPTH_TEST)
                 for name, value in constants.items():
                     self.program[name].value = value
-                self.vao.render(self.gl.TRIANGLES)
-                pixels = framebuffer.read(components=3, alignment=1)
-            finally:
-                framebuffer.release()
+                for mesh, material, cutoff in parts:
+                    if not angle(cutoff, 0, 1):
+                        raise ValueError('Alpha cutoff must be between zero and one.')
+                    self._upload(mesh, material)
+                    for slot, tex in self.samplers.items():
+                        tex.use(slot)
+                    for slot, name in enumerate(('textured', 'has_normal_map', 'has_light_map', 'has_material_map')):
+                        self.program[name].value = slot in self.samplers
+                    self.program['alpha_cutoff'].value = cutoff
+                    self.vao.render(self.gl.TRIANGLES)
+                pixels = target.read(components=4, alignment=1)
         except self.gl.Error as error:
             raise ValueError(f'Could not draw this mesh with OpenGL: {error}') from error
-        image = self.image.frombytes('RGB', (size, size), pixels, 'raw', 'RGB', 0, -1)
+        foreground = self.image.frombytes('RGBA', frame_size, pixels, 'raw', 'RGBA', 0, -1)
+        canvas = self.image.new('RGB', foreground.size, (28, 33, 41))
+        alpha = foreground.getchannel('A')
+        if shading == 'character' and outline:
+            canvas.paste((33, 25, 39), (0, 0, *frame_size), alpha.filter(ImageFilter.MaxFilter(4 * outline + 1)))
+        canvas.paste(foreground, mask=alpha)
         output = BytesIO()
-        image.save(output, format='PNG', compress_level=1)
+        canvas.resize((width, height), self.image.Resampling.LANCZOS).save(output, 'PNG', compress_level=1)
         return output.getvalue()

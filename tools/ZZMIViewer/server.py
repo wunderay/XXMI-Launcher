@@ -8,7 +8,7 @@ import stat
 import sys
 from time import perf_counter_ns
 
-from geometry import assets_current, inspect_geometry, load_mesh
+from geometry import asset_path, assets_current, inspect_geometry, load_mesh
 from render import Renderer
 from texture import load_texture
 
@@ -22,14 +22,38 @@ MESH_FIELDS = {
     'uv_resource': {'type': 'string', 'description': 'Explicit INI TEXCOORD0 buffer resource.'},
     'uv_format': {'type': 'string', 'enum': ['R32G32_FLOAT', 'R16G16_FLOAT']},
     'uv_offset': {'type': 'integer', 'minimum': 0, 'description': 'Byte offset of TEXCOORD0 in the INI UV stream.'},
+    'first_index': {'type': 'integer', 'minimum': 0},
+    'index_count': {'type': 'integer', 'minimum': 3},
+    'base_vertex': {'type': 'integer'},
 }
 CAMERA_FIELDS = {
     'size': {'type': 'integer', 'minimum': 128, 'maximum': 1024, 'default': 512},
+    'width': {'type': 'integer', 'minimum': 128, 'maximum': 2048},
+    'height': {'type': 'integer', 'minimum': 128, 'maximum': 2048},
+    'reverse_z': {'type': 'boolean', 'default': False, 'description': 'Use with a reversed-depth Direct3D draw matrix.'},
     'yaw': {'type': 'number', 'minimum': -360, 'maximum': 360, 'default': 20},
     'pitch': {'type': 'number', 'minimum': -89, 'maximum': 89, 'default': 12},
-    'texture': {'type': 'string', 'description': 'Optional root-relative base-color DDS or PNG path.'},
+    'up_axis': {'enum': ['y', 'z'], 'description': 'Defaults to Z for ZZMI split buffers and Y for FMT.'},
+    'shading': {'enum': ['character', 'neutral'], 'default': 'character'},
+    'outline': {'type': 'integer', 'minimum': 0, 'maximum': 3, 'default': 1},
+    'light_yaw': {'type': 'number', 'minimum': -360, 'maximum': 360, 'default': -30},
+    'light_pitch': {'type': 'number', 'minimum': -90, 'maximum': 90, 'default': 38},
+    'object_to_clip': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 16, 'maxItems': 16,
+                       'description': 'Optional row-major Direct3D object-to-clip matrix acting on column positions.'},
 }
+MATERIAL_FIELDS = {
+    'texture': {'type': 'string', 'description': 'Base-color DDS or PNG. Matching *Diffuse companion maps load automatically.'},
+    'auto_maps': {'type': 'boolean', 'default': True, 'description': 'Load conventionally named companion maps.'},
+    **{name: {'type': 'string'} for name in ('normal_map', 'light_map', 'material_map')},
+    'alpha_cutoff': {'type': 'number', 'minimum': 0, 'maximum': 1, 'default': 0},
+}
+PART_FIELDS = {**MESH_FIELDS, **MATERIAL_FIELDS}
 TOOLS = [
+    {
+        'name': 'diagnose_mods',
+        'description': 'Validate prepared mod draws, geometry, declared files and textures. Omit mod to check every profile.',
+        'inputSchema': {'type': 'object', 'properties': {'mod': {'type': 'string'}}, 'additionalProperties': False},
+    },
     {
         'name': 'inspect_mesh',
         'description': 'Discover local INI resources or validate mesh buffers and report counts and indexed bounds.',
@@ -38,9 +62,19 @@ TOOLS = [
     },
     {
         'name': 'render_mesh',
-        'description': 'Return a PNG of an offline ZZMI mesh with neutral lighting, without running the game.',
-        'inputSchema': {'type': 'object', 'properties': {**MESH_FIELDS, **CAMERA_FIELDS}, 'required': ['source'],
+        'description': 'Render a static mesh or DrawIndexed range with character materials and configurable lighting.',
+        'inputSchema': {'type': 'object', 'properties': {**PART_FIELDS, **CAMERA_FIELDS}, 'required': ['source'],
                         'additionalProperties': False},
+    },
+    {
+        'name': 'render_model',
+        'description': 'Render selected outfit draws with their own materials and one shared camera and depth buffer.',
+        'inputSchema': {'type': 'object', 'properties': {**CAMERA_FIELDS,
+            'mod': {'type': 'string', 'description': 'Prepared mod or outfit profile in the local stock library.'},
+            'include_stock': {'type': 'boolean', 'default': True}, 'parts': {
+            'type': 'array', 'minItems': 1, 'maxItems': 256, 'items': {
+                'type': 'object', 'properties': PART_FIELDS, 'required': ['source'], 'additionalProperties': False}}},
+            'anyOf': [{'required': ['mod']}, {'required': ['parts']}], 'additionalProperties': False},
     },
 ]
 
@@ -50,12 +84,21 @@ def message(text):
 
 
 class MeshViewer:
-    def __init__(self, directory):
+    def __init__(self, directory, *, single_render=False, stock_dir=None):
         self.directory = directory
+        self.stock_dir = stock_dir
+        self.profiles = {}
+        if stock_dir is not None:
+            catalog = asset_path(stock_dir, 'library.json')
+            self.profiles = json.loads(catalog.read_text(encoding='utf-8'))['profiles']
+        self.single_render = single_render
         self.renderer = None
         self.asset = None
+        self.material_cache = None
 
     def enabled(self):
+        if self.single_render:
+            return True
         try:
             info = (self.directory / ENABLE_FILE).lstat()
         except OSError:
@@ -66,51 +109,112 @@ class MeshViewer:
     def require_enabled(self):
         if not self.enabled():
             self.asset = None
+            self.material_cache = None
             if self.renderer is not None:
                 self.renderer.release_assets()
             raise ValueError('The ZZMI mesh viewer is disabled.')
 
-    def mesh_and_texture(self, source, resources, texture_path):
-        selection = source, resources, texture_path
+    def mesh_and_texture(self, source, resources, maps):
+        root, mesh_file = self.asset_location(source)
+        auto = maps.get('auto_maps', True)
+        if type(auto) is not bool:
+            raise ValueError('auto_maps must be true or false.')
+        paths = {k: v for k, v in maps.items() if k not in ('alpha_cutoff', 'auto_maps')}
+        if any(not isinstance(v, str) for v in paths.values()):
+            raise ValueError('Use root-relative filenames for textures.')
+        diffuse = paths.pop('texture', None)
+        if diffuse is not None:
+            paths['base_color'] = diffuse
+            texture_root, local = self.asset_location(diffuse)
+            base = Path(local.replace('\\', '/'))
+            if auto and base.stem.lower().endswith('diffuse'):
+                for role, suffix in [('normal_map', 'NormalMap'), ('light_map', 'LightMap'), ('material_map', 'MaterialMap')]:
+                    if role in paths:
+                        continue
+                    for ext in dict.fromkeys([base.suffix, '.dds', '.png', '.jpg', '.jpeg']):
+                        sibling = base.with_name(base.stem[:-7] + suffix + ext).as_posix()
+                        try:
+                            asset_path(texture_root, sibling)
+                        except FileNotFoundError:
+                            continue
+                        paths[role] = ('@stock/' if diffuse.startswith('@stock/') else '') + sibling
+                        break
+        selection = source, resources, paths
         if self.asset is not None:
             previous, mesh, texture, versions = self.asset
-            if selection == previous and assets_current(self.directory, versions):
+            if selection == previous and self.current(versions):
                 return mesh, texture
             self.asset = None
-            if self.renderer is not None:
-                self.renderer.release_assets()
         versions = {}
-        mesh = load_mesh(self.directory, source, versions=versions, **resources)
-        texture = load_texture(self.directory, texture_path, versions=versions) if texture_path is not None else None
+        mesh = load_mesh(root, mesh_file, versions=versions, **resources)
+        if source.startswith('@stock/'):
+            versions = {'@stock/' + key: val for key, val in versions.items()}
+        if self.material_cache is not None and self.material_cache[0] == paths and self.current(self.material_cache[2]):
+            _, texture, texture_versions = self.material_cache
+        else:
+            texture_versions = {}
+            texture = {}
+            for role, path in paths.items():
+                folder, local = self.asset_location(path)
+                tracked = {}
+                texture[role] = load_texture(folder, local, versions=tracked)
+                texture_versions[path] = tracked[local]
+            self.material_cache = paths, texture, texture_versions
+        versions.update(texture_versions)
         self.asset = selection, mesh, texture, versions
         return mesh, texture
+
+    def asset_location(self, name):
+        if name.startswith('@stock/'):
+            if self.stock_dir is None:
+                raise ValueError('This scene requires a prepared stock library.')
+            return self.stock_dir, name[len('@stock/'):]
+        return self.directory, name
+
+    def current(self, versions):
+        for name, fingerprint in versions.items():
+            folder, local = self.asset_location(name)
+            if not assets_current(folder, {local: fingerprint}):
+                return False
+        return True
 
     def call(self, params):
         try:
             self.require_enabled()
             name, args = params.get('name'), params.get('arguments', {})
-            if not isinstance(args, dict) or not isinstance(args.get('source'), str):
+            if name == 'diagnose_mods':
+                if not isinstance(args, dict) or args.keys() - {'mod'}:
+                    raise ValueError('Specify an optional mod profile name.')
+                return {'content': [message(json.dumps(self.diagnostics(args.get('mod'))))]}
+            if not isinstance(args, dict) or (name != 'render_model' and not isinstance(args.get('source'), str)):
                 raise ValueError('Provide a root-relative mesh source.')
-            source = args['source']
+            source = args.get('source')
             resources = {key: args[key] for key in MESH_FIELDS if key in args and key != 'source'}
             if name == 'inspect_mesh' and args.keys() <= MESH_FIELDS.keys():
                 information = inspect_geometry(self.directory, source, **resources)
                 content = [message(json.dumps(information))]
-            elif name == 'render_mesh' and args.keys() <= (MESH_FIELDS.keys() | CAMERA_FIELDS.keys()):
-                camera = {key: args[key] for key in CAMERA_FIELDS if key in args and key != 'texture'}
-                if 'texture' in args and not isinstance(args['texture'], str):
-                    raise ValueError('Select a local DDS or PNG base-color texture.')
+            elif (name == 'render_mesh' and args.keys() <= (PART_FIELDS.keys() | CAMERA_FIELDS.keys())
+                  or name == 'render_model' and args.keys() <= (CAMERA_FIELDS.keys() | {'parts', 'mod', 'include_stock'})):
+                camera = {key: args[key] for key in CAMERA_FIELDS if key in args}
                 started = perf_counter_ns()
-                previous = self.asset
-                mesh, texture = self.mesh_and_texture(source, resources, args.get('texture'))
                 if self.renderer is None:
                     self.renderer = Renderer()
-                pixels = self.renderer.render(mesh, texture=texture, **camera)
-                information = {
-                    **mesh.describe(), 'renderer': self.renderer.device,
-                    'material': 'lit base color' if texture is not None else 'solid geometry preview',
-                    'cache_hit': self.asset is previous, 'render_ms': round((perf_counter_ns() - started) / 1e6, 2),
-                }
+                if name == 'render_mesh':
+                    previous = self.asset
+                    maps = {k: args[k] for k in MATERIAL_FIELDS if k in args}
+                    mesh, material = self.mesh_and_texture(source, resources, maps)
+                    pixels = self.renderer.render(mesh, material=material, alpha_cutoff=args.get('alpha_cutoff', 0), **camera)
+                    information = {**mesh.describe(), 'cache_hit': previous is self.asset,
+                                   'material': 'lit base color' if 'base_color' in material else 'solid geometry preview',
+                                   'maps': sorted(material)}
+                else:
+                    parts, stock_count = self.complete_model(args)
+                    if stock_count and 'up_axis' not in camera:
+                        camera['up_axis'] = 'z'
+                    pixels, information = self.render_model(parts, camera)
+                    information['stock_draws'] = stock_count
+                information.update(renderer=self.renderer.device, shading=camera.get('shading', 'character'),
+                                   render_ms=round((perf_counter_ns() - started) / 1e6, 2))
                 content = [
                     message(json.dumps(information)),
                     {'type': 'image', 'mimeType': 'image/png', 'data': base64.b64encode(pixels).decode('ascii')},
@@ -123,6 +227,69 @@ class MeshViewer:
             return {'content': [message('A required local mesh file is unavailable.')], 'isError': True}
         except ValueError as error:
             return {'content': [message(str(error))], 'isError': True}
+
+    def diagnostics(self, name=None):
+        from diagnostics import diagnose
+        if not self.profiles:
+            raise ValueError('Select a prepared library to diagnose its mod profiles.')
+        if name is not None and (not isinstance(name, str) or name not in self.profiles):
+            raise ValueError('Unknown mod profile in the selected stock library.')
+        return diagnose(self, [name] if name is not None else sorted(self.profiles), MESH_FIELDS)
+
+    def complete_model(self, args):
+        parts = args.get('parts')
+        name = args.get('mod')
+        include = args.get('include_stock', True)
+        if type(include) is not bool or (name is not None and not isinstance(name, str)):
+            raise ValueError('Select a mod name and a boolean include_stock value.')
+        if name is None and isinstance(parts, list) and parts and include:
+            sources = {p.get('source', '').replace('\\', '/').casefold() for p in parts
+                       if isinstance(p, dict) and isinstance(p.get('source'), str)}
+            hits = [key for key, profile in self.profiles.items() if sources and sources <=
+                    {s.casefold() for s in profile['sources']}]
+            if len(hits) == 1:
+                name = hits[0]
+        if name is None:
+            return parts, 0
+        if name not in self.profiles:
+            raise ValueError('Unknown mod profile in the selected stock library.')
+        profile = self.profiles[name]
+        parts = profile['parts'] if parts is None else parts
+        if not isinstance(parts, list):
+            raise ValueError('Select outfit draws as a list.')
+        stock = profile['stock'] if include else []
+        return parts + stock, len(stock)
+
+    def render_model(self, parts, camera):
+        if not isinstance(parts, list) or not 1 <= len(parts) <= 256:
+            raise ValueError('Select between one and 256 outfit draws.')
+        bounds, draws, axes = [], [], set()
+        # First read just geometry to frame the outfit. Stream the material sets through
+        # the second pass so large 4K maps from every part never accumulate in memory.
+        for part in parts:
+            if not isinstance(part, dict) or not isinstance(part.get('source'), str) or part.keys() - PART_FIELDS.keys():
+                raise ValueError('Each outfit draw needs a source and supported mesh/material fields.')
+            resources = {k: part[k] for k in MESH_FIELDS if k != 'source' and k in part}
+            maps = {k: part[k] for k in MATERIAL_FIELDS if k in part}
+            versions = {}
+            folder, local = self.asset_location(part['source'])
+            mesh = load_mesh(folder, local, versions=versions, **resources)
+            axes.add(mesh.up_axis)
+            bounds.append((mesh.minimum, mesh.maximum))
+            draws.append((part['source'], resources, maps, versions))
+        if len(axes) > 1 and 'up_axis' not in camera:
+            raise ValueError('Specify a common up_axis for mixed source layouts in the same coordinate system.')
+        def loaded():
+            for source, resources, maps, versions in draws:
+                self.require_enabled()
+                if not assets_current(self.asset_location(source)[0], versions):
+                    raise ValueError('An outfit mesh changed while rendering.')
+                mesh, material = self.mesh_and_texture(source, resources, maps)
+                yield mesh, material, maps.get('alpha_cutoff', 0)
+        low = tuple(min(b[0][i] for b in bounds) for i in range(3))
+        high = tuple(max(b[1][i] for b in bounds) for i in range(3))
+        pixels = self.renderer.render_parts(loaded(), low, high, axes.pop(), **camera)
+        return pixels, {'draws': len(draws), 'bounds': [list(map(float, low)), list(map(float, high))]}
 
 
 def dispatch(viewer, request):
@@ -139,7 +306,7 @@ def dispatch(viewer, request):
         return {'result': {
             'protocolVersion': version if version in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
             'capabilities': {'tools': {}},
-            'serverInfo': {'name': 'zzmi-mesh-viewer', 'version': '2.0.0'},
+            'serverInfo': {'name': 'zzmi-mesh-viewer', 'version': '2.1.0'},
         }}
     if method == 'ping':
         return {'result': {}}
@@ -153,10 +320,55 @@ def dispatch(viewer, request):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--assets-dir', type=Path, required=True, help='Dedicated directory of local mesh assets')
-    directory = parser.parse_args().assets_dir.resolve()
+    parser.add_argument('--render-scene', type=Path, help='Render one local JSON outfit description and exit')
+    parser.add_argument('--output', type=Path, help='Destination PNG for --render-scene')
+    parser.add_argument('--stock-dir', type=Path, help='Prepared stock cache (defaults to stock beside the viewer)')
+    parser.add_argument('--mod', help='Render one prepared mod by name')
+    parser.add_argument('--diagnose', action='store_true', help='Check all prepared mods, or one selected with --mod')
+    parser.add_argument('--report', type=Path, help='Write the diagnostic JSON report to this file')
+    args = parser.parse_args()
+    directory = args.assets_dir.resolve()
     if not directory.is_dir():
         parser.error('--assets-dir must be an existing directory')
-    viewer = MeshViewer(directory)
+    if args.mod and args.render_scene:
+        parser.error('Select a mod or a scene.')
+    stock_dir = args.stock_dir or Path(__file__).resolve().parent / 'stock'
+    if args.stock_dir is None and not (stock_dir / 'library.json').is_file():
+        stock_dir = None
+    if args.diagnose:
+        if args.render_scene or args.output:
+            parser.error('Use --report to save diagnostics.')
+        viewer = MeshViewer(directory, single_render=True, stock_dir=stock_dir)
+        try:
+            report = viewer.diagnostics(args.mod)
+        except ValueError as exc:
+            parser.error(str(exc))
+        output = json.dumps(report, indent=2)
+        if args.report:
+            args.report.write_text(output, encoding='utf-8')
+            print(json.dumps(report['status_counts']))
+        else:
+            print(output)
+        return int(bool(report['status_counts'].get('error')))
+    if args.report:
+        parser.error('--report requires --diagnose')
+    if bool(args.render_scene or args.mod) != bool(args.output):
+        parser.error('Specify a scene or mod and a PNG output together.')
+    if args.render_scene is not None or args.mod:
+        if args.output.suffix.lower() != '.png':
+            parser.error('Choose a .png output file.')
+        scene = {'mod': args.mod}
+        if args.render_scene is not None:
+            with args.render_scene.open(encoding='utf-8-sig') as stream:
+                scene = json.load(stream)
+        viewer = MeshViewer(directory, single_render=True, stock_dir=stock_dir)
+        result = viewer.call({'name': 'render_model', 'arguments': scene})
+        if result.get('isError'):
+            parser.error(result['content'][0]['text'])
+        args.output.write_bytes(base64.b64decode(result['content'][1]['data']))
+        print(result['content'][0]['text'])
+        return
+    viewer = MeshViewer(directory, stock_dir=stock_dir)
     for line in sys.stdin.buffer:
         try:
             request = json.loads(line.decode('utf-8'))
@@ -171,4 +383,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
