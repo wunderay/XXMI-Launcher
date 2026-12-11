@@ -1,10 +1,37 @@
 """Offscreen character and diagnostic previews using an OpenGL 3.3 context."""
 
 from contextlib import ExitStack
+import ctypes
 from io import BytesIO
 import math
 from pathlib import Path
 import sys
+from texture import BC7Texture
+
+
+def native_bc7_upload(context):
+    if sys.platform != 'win32' or 'GL_ARB_texture_compression_bptc' not in context.extensions:
+        return None
+    library = ctypes.WinDLL('opengl32')
+    library.wglGetProcAddress.restype = ctypes.c_void_p
+    address = library.wglGetProcAddress(b'glCompressedTexImage2D')
+    if not address or address in (1, 2, 3, ctypes.c_void_p(-1).value):
+        return None
+    put = ctypes.WINFUNCTYPE(None, ctypes.c_uint, ctypes.c_int, ctypes.c_uint,
+                             ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p)(address)
+
+    def upload(texture, image):
+        texture.use(0)
+        target = 0x0DE1  # GL_TEXTURE_2D
+        # Keep the immutable DDS buffer alive across the calls without copying each mip.
+        base = ctypes.cast(ctypes.c_char_p(image.data), ctypes.c_void_p).value
+        for level, (width, height, offset, length) in enumerate(image.levels):
+            put(target, level, 0x8E8D if image.srgb else 0x8E8C, width, height, 0, length, base + offset)
+        library.glTexParameteri(target, 0x813D, len(image.levels) - 1)  # GL_TEXTURE_MAX_LEVEL
+        error = library.glGetError()
+        if error:
+            raise ValueError(f'OpenGL rejected the BC7 mip chain (0x{error:04x}).')
+    return upload
 
 
 def camera_basis(yaw, pitch, axis):
@@ -32,10 +59,12 @@ class Renderer:
         except (moderngl.Error, OSError) as error:
             raise ValueError(f'Could not start the standalone OpenGL 3.3 renderer: {error}') from error
         self.device = self.context.info['GL_RENDERER']
+        self.bc7_upload = native_bc7_upload(self.context)
         self.assets = ExitStack()
         self.textures = ExitStack()
         self.mesh = self.material = self.vao = None
         self.samplers = {}
+        self.upload_counts = dict(mesh_bytes=0, texture_bytes=0, textures=0, native_bc7_textures=0)
 
     def release_assets(self):
         self.assets.close()
@@ -57,6 +86,7 @@ class Renderer:
         with ExitStack() as resources:
             def buffer(data):
                 resource = self.context.buffer(data)
+                self.upload_counts['mesh_bytes'] += data.nbytes
                 resources.callback(resource.release)
                 return resource
             index = buffer(mesh.indices)
@@ -79,11 +109,23 @@ class Renderer:
                 if image is None:
                     continue
                 # Decode diffuse sRGB in hardware before filtering. Packed masks stay linear.
-                internal = 0x8C43 if name == 'base_color' else 0x8058
-                tex = self.context.texture(image.size, 4, image.tobytes(), internal_format=internal)
-                resources.callback(tex.release)
-                tex.build_mipmaps()
-                tex.filter = self.gl.LINEAR_MIPMAP_LINEAR, self.gl.LINEAR
+                if isinstance(image, BC7Texture):
+                    # Allocate a name through ModernGL, then specify every authored level.
+                    tex = self.context.texture((1, 1), 4)
+                    resources.callback(tex.release)
+                    self.bc7_upload(tex, image)
+                    self.upload_counts['native_bc7_textures'] += 1
+                    self.upload_counts['texture_bytes'] += sum(level[3] for level in image.levels)
+                    min_filter = self.gl.LINEAR_MIPMAP_LINEAR if len(image.levels) > 1 else self.gl.LINEAR
+                else:
+                    internal = 0x8C43 if name == 'base_color' else 0x8058
+                    tex = self.context.texture(image.size, 4, image.tobytes(), internal_format=internal)
+                    resources.callback(tex.release)
+                    tex.build_mipmaps()
+                    self.upload_counts['texture_bytes'] += image.width * image.height * 4
+                    min_filter = self.gl.LINEAR_MIPMAP_LINEAR
+                tex.filter = min_filter, self.gl.LINEAR
+                self.upload_counts['textures'] += 1
                 samplers[slot] = tex
             self.textures.close()
             self.textures = resources.pop_all()

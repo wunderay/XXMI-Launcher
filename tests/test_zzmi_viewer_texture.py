@@ -1,6 +1,7 @@
 from pathlib import Path
 import sys
 import tempfile
+import struct
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +10,25 @@ VIEWER = Path(__file__).resolve().parents[1] / 'tools' / 'ZZMIViewer'
 
 
 class ZZMIViewerTextureTest(unittest.TestCase):
+    def test_bc7_preserves_authored_mips_and_rejects_invalid_sizes(self):
+        # A 7x5 BC7 base takes four 4x4 blocks; the 3x2 mip takes one.
+        from texture import BC7Texture
+        header = bytearray(148)
+        header[:4] = b'DDS '
+        header[84:88] = b'DX10'
+        struct.pack_into('<II', header, 12, 5, 7)
+        struct.pack_into('<I', header, 28, 2)
+        struct.pack_into('<5I', header, 128, 99, 3, 0, 1, 0)
+        raw = bytes(header) + bytes(range(80))
+        texture = BC7Texture.from_dds(raw)
+        self.assertIs(texture.data, raw)
+        self.assertTrue(texture.srgb)
+        self.assertEqual(texture.levels, ((7, 5, 148, 64), (3, 2, 212, 16)))
+        with self.assertRaisesRegex(ValueError, 'payload length'):
+            BC7Texture.from_dds(raw[:-1])
+        struct.pack_into('<I', header, 140, 2)
+        self.assertIsNone(BC7Texture.from_dds(header))
+
     def setUp(self):
         try:
             from PIL import Image

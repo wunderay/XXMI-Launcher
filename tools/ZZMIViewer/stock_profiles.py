@@ -6,10 +6,13 @@ import json
 import re
 
 def _parse_ini(path):
+    return parse_ini(path.read_text(encoding='utf-8-sig', errors='replace'))
+
+def parse_ini(text):
     result = {}
     key = None
     namespace = ''
-    for raw in path.read_text(encoding='utf-8-sig', errors='replace').splitlines():
+    for raw in text.splitlines():
         line = raw.split(';', 1)[0].strip()
         if line.startswith('[') and line.endswith(']'):
             key = line[1:-1].casefold()
@@ -148,7 +151,7 @@ def commands(ini, name, state, stack=()):
                 yield v,state.copy()
             elif k.startswith('$') and '\\' not in k:
                 state['vars'][k]=safe_scalar(v,state['vars'])
-            elif k in ('ib','vb0','vb1','handling','ps-t3','ps-t4','ps-t5','ps-t6') or k.startswith('resource\\zzmi\\'):
+            elif k in ('ib','vb0','vb1','handling','this','ps-t3','ps-t4','ps-t5','ps-t6') or k.startswith('resource\\zzmi\\'):
                 state[k]=v.removeprefix('ref ').strip()
 
 def qualified_texture(name, shared_textures, dependencies):
@@ -159,7 +162,17 @@ def qualified_texture(name, shared_textures, dependencies):
             dependencies.add(source)
         return asset
 
-def mod_draws(root, path, ini, slots, diagnostics=None, *, shared_textures=None, dependencies=None):
+def initial_variables(ini, overrides=None):
+    vrs={}
+    for line in ini.get('constants',[]):
+        m=re.match(r'global\s+(?:persist\s+)?(\$[\w]+)\s*=\s*(-?[\d.]+)',line,re.I)
+        if m:vrs[m[1].casefold()]=float(m[2])
+    vrs.update({'$active':1,'$mod_enabled':1,'$modenabled':1,'$object_detected':1})
+    if overrides:
+        vrs.update(overrides)
+    return vrs
+
+def mod_draws(root, path, ini, slots, diagnostics=None, *, shared_textures=None, dependencies=None, variables=None):
     import numpy as np
     src=path.relative_to(root).as_posix()
     files={}
@@ -170,11 +183,7 @@ def mod_draws(root, path, ini, slots, diagnostics=None, *, shared_textures=None,
                 candidate=(path.parent/fn).resolve()
                 if candidate.is_relative_to(root) and candidate.is_file():
                     files[k]=candidate
-    vrs={}
-    for line in ini.get('constants',[]):
-        m=re.match(r'global\s+(?:persist\s+)?(\$[\w]+)\s*=\s*(-?[\d.]+)',line,re.I)
-        if m:vrs[m[1].casefold()]=float(m[2])
-    vrs.update({'$active':1,'$mod_enabled':1,'$modenabled':1,'$object_detected':1})
+    vrs=initial_variables(ini,variables)
     positions=[k for k,p in files.items() if value(ini[k],'stride')=='40' and 'position' in p.stem.casefold()
                and not k.startswith('resourceafresize')]
     texcoords=[k for k,p in files.items() if 'texcoord' in p.stem.casefold()]

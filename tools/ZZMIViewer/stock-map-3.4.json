@@ -1,0 +1,59 @@
+{
+  "Robin": {
+    "meshes": [
+      "Robin_Body_1",
+      "Robin_Body_2",
+      "Robin_Hair",
+      "Robin_Face",
+      "Robin_Wing"
+    ],
+    "materials": {
+      "Robin_Hair": "MAT_Robin_Body_2_T",
+      "Robin_Wing": "MAT_Robin_Wings"
+    },
+    "preview_note": "Inferred hair atlas"
+  },
+  "JaneDoe": {
+    "meshes": [
+      "JaneDoe_Body_1",
+      "JaneDoe_Body_2",
+      "JaneDoe_Hair",
+      "SeparateMesh_Avatar_Female_Size03_JaneDoe_Model_JaneDoe_Face"
+    ],
+    "materials": {
+      "JaneDoe_Hair": "MAT_JaneDoe_Hair_T"
+    }
+  },
+  "Nostradamus": {
+    "meshes": [
+      "Avatar_Female_Size02_Nostradamus_LOD3"
+    ],
+    "y_up": true,
+    "submeshes": {
+      "Avatar_Female_Size02_Nostradamus_LOD3": [
+        {
+          "index": 0,
+          "slot": "Body",
+          "material": "MAT_Nostradamus_Body_LOD3"
+        },
+        {
+          "index": 1,
+          "slot": "Body",
+          "slot_index": 1,
+          "material": "MAT_Nostradamus_Body_T_LOD3"
+        },
+        {
+          "index": 2,
+          "slot": "Hair",
+          "material": "MAT_Nostradamus_Hair_LOD3"
+        },
+        {
+          "index": 3,
+          "slot": "Face",
+          "material": "MAT_Nostradamus_Face_LOD3"
+        }
+      ]
+    },
+    "preview_note": "Stock LOD3"
+  }
+}

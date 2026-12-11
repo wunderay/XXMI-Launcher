@@ -116,16 +116,17 @@ element[2]:
 def pack_obj(path, out, key, *, submesh=None, y_up=False):
     vertex=[];uv=[];normals=[];faces=[];group_starts=[]
     # The reader emits shared indices for position, normal and UV, and preserves submesh order.
-    for line in path.open(encoding='utf-8-sig'):
-        if line.startswith('v '):vertex.append([float(v) for v in line.split()[1:4]])
-        elif line.startswith('vn '):normals.append([float(v) for v in line.split()[1:4]])
-        elif line.startswith('vt '):uv.append([float(v) for v in line.split()[1:3]])
-        elif line.startswith('g '):
-            if not group_starts or group_starts[-1]!=len(faces):group_starts.append(len(faces))
-        elif line.startswith('f '):
-            ids=[int(x.split('/',1)[0])-1 for x in line.split()[1:]]
-            if len(ids)!=3:raise ValueError('Expected exported triangle list.')
-            faces.extend(ids)
+    with path.open(encoding='utf-8-sig') as stream:
+        for line in stream:
+            if line.startswith('v '):vertex.append([float(v) for v in line.split()[1:4]])
+            elif line.startswith('vn '):normals.append([float(v) for v in line.split()[1:4]])
+            elif line.startswith('vt '):uv.append([float(v) for v in line.split()[1:3]])
+            elif line.startswith('g '):
+                if not group_starts or group_starts[-1]!=len(faces):group_starts.append(len(faces))
+            elif line.startswith('f '):
+                ids=[int(x.split('/',1)[0])-1 for x in line.split()[1:]]
+                if len(ids)!=3:raise ValueError('Expected exported triangle list.')
+                faces.extend(ids)
     if not faces or len(uv)!=len(vertex):raise ValueError('Empty mesh or missing texture coordinates: '+key)
     vertices=np.array(vertex,dtype='<f4');tex=np.array(uv,dtype='<f4');indices=np.array(faces,dtype='<i4')
     if indices.min()<0 or indices.max()>=len(vertices):raise ValueError('Invalid exported mesh indices.')

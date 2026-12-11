@@ -88,9 +88,12 @@ class MeshViewer:
         self.directory = directory
         self.stock_dir = stock_dir
         self.profiles = {}
+        self.models = {}
         if stock_dir is not None:
             catalog = asset_path(stock_dir, 'library.json')
-            self.profiles = json.loads(catalog.read_text(encoding='utf-8'))['profiles']
+            library = json.loads(catalog.read_text(encoding='utf-8'))
+            self.profiles = library['profiles']
+            self.models = library.get('models', {})
         self.single_render = single_render
         self.renderer = None
         self.asset = None
@@ -114,7 +117,7 @@ class MeshViewer:
                 self.renderer.release_assets()
             raise ValueError('The ZZMI mesh viewer is disabled.')
 
-    def mesh_and_texture(self, source, resources, maps):
+    def mesh_and_texture(self, source, resources, maps, *, prepared=None):
         root, mesh_file = self.asset_location(source)
         auto = maps.get('auto_maps', True)
         if type(auto) is not bool:
@@ -146,7 +149,11 @@ class MeshViewer:
                 return mesh, texture
             self.asset = None
         versions = {}
-        mesh = load_mesh(root, mesh_file, versions=versions, **resources)
+        if prepared is None:
+            mesh = load_mesh(root, mesh_file, versions=versions, **resources)
+        else:
+            mesh, captured_versions = prepared
+            versions.update(captured_versions)
         if source.startswith('@stock/'):
             versions = {'@stock/' + key: val for key, val in versions.items()}
         if self.material_cache is not None and self.material_cache[0] == paths and self.current(self.material_cache[2]):
@@ -157,7 +164,8 @@ class MeshViewer:
             for role, path in paths.items():
                 folder, local = self.asset_location(path)
                 tracked = {}
-                texture[role] = load_texture(folder, local, versions=tracked)
+                texture[role] = load_texture(folder, local, versions=tracked,
+                                             native_bc7=bool(getattr(self.renderer, 'bc7_upload', None)))
                 texture_versions[path] = tracked[local]
             self.material_cache = paths, texture, texture_versions
         versions.update(texture_versions)
@@ -260,13 +268,18 @@ class MeshViewer:
         stock = profile['stock'] if include else []
         return parts + stock, len(stock)
 
-    def render_model(self, parts, camera):
+    def render_model(self, parts, camera, *, checkpoint=None, versions_out=None):
+        # Reuse the geometry already decoded to fit the shared camera, within a
+        # fixed per-frame budget. Larger outfits fall back to streaming draws.
+        remaining_mesh_bytes = 64 * 1024 * 1024
         if not isinstance(parts, list) or not 1 <= len(parts) <= 256:
             raise ValueError('Select between one and 256 outfit draws.')
         bounds, draws, axes = [], [], set()
         # First read just geometry to frame the outfit. Stream the material sets through
         # the second pass so large 4K maps from every part never accumulate in memory.
         for part in parts:
+            if checkpoint is not None:
+                checkpoint()
             if not isinstance(part, dict) or not isinstance(part.get('source'), str) or part.keys() - PART_FIELDS.keys():
                 raise ValueError('Each outfit draw needs a source and supported mesh/material fields.')
             resources = {k: part[k] for k in MESH_FIELDS if k != 'source' and k in part}
@@ -276,15 +289,28 @@ class MeshViewer:
             mesh = load_mesh(folder, local, versions=versions, **resources)
             axes.add(mesh.up_axis)
             bounds.append((mesh.minimum, mesh.maximum))
-            draws.append((part['source'], resources, maps, versions))
+            mesh_bytes = sum(array.nbytes for array in
+                             (mesh.indices, mesh.positions, mesh.uv, mesh.normals, mesh.tangents)
+                             if array is not None)
+            retained = mesh if mesh_bytes <= remaining_mesh_bytes else None
+            if retained is not None:
+                remaining_mesh_bytes -= mesh_bytes
+            draws.append((part['source'], resources, maps, versions, retained))
         if len(axes) > 1 and 'up_axis' not in camera:
             raise ValueError('Specify a common up_axis for mixed source layouts in the same coordinate system.')
         def loaded():
-            for source, resources, maps, versions in draws:
+            for source, resources, maps, versions, retained in draws:
+                if checkpoint is not None:
+                    checkpoint()
                 self.require_enabled()
                 if not assets_current(self.asset_location(source)[0], versions):
                     raise ValueError('An outfit mesh changed while rendering.')
-                mesh, material = self.mesh_and_texture(source, resources, maps)
+                prepared = (retained, versions) if retained is not None else None
+                mesh, material = self.mesh_and_texture(source, resources, maps, prepared=prepared)
+                if versions_out is not None:
+                    for path, version in self.asset[3].items():
+                        if versions_out.setdefault(path, version) != version:
+                            raise ValueError('An outfit asset changed while rendering.')
                 yield mesh, material, maps.get('alpha_cutoff', 0)
         low = tuple(min(b[0][i] for b in bounds) for i in range(3))
         high = tuple(max(b[1][i] for b in bounds) for i in range(3))
