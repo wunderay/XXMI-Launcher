@@ -50,6 +50,19 @@ MATERIAL_FIELDS = {
 PART_FIELDS = {**MESH_FIELDS, **MATERIAL_FIELDS}
 TOOLS = [
     {
+        'name': 'inspect_clip',
+        'description': 'Report the selected offline animation clip, skeleton matches, frame count and frame rate.',
+        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+    },
+    {
+        'name': 'render_clip_frame',
+        'description': 'Sample the selected animation clip on its prepared mesh and return a PNG and frame details.',
+        'inputSchema': {'type': 'object', 'properties': {
+            'frame': {'type': 'integer', 'minimum': 0}, 'size': CAMERA_FIELDS['size'],
+            'yaw': {**CAMERA_FIELDS['yaw'], 'default': 12}},
+            'required': ['frame'], 'additionalProperties': False},
+    },
+    {
         'name': 'list_profiles',
         'description': 'List prepared profiles with available stock and mod views. Supply a profile for its cycle controls.',
         'inputSchema': {'type': 'object', 'properties': {'profile': {'type': 'string'}}, 'additionalProperties': False},
@@ -97,10 +110,33 @@ def message(text):
     return {'type': 'text', 'text': text}
 
 
+class ClipSession:
+    """Keep one configured clip and its render resources on the calling thread."""
+    def __init__(self, manifest):
+        self.manifest = manifest
+        self.preview = None
+
+    def load(self, renderer=None):
+        if self.preview is None:
+            if self.manifest is None or not self.manifest.is_file():
+                raise ValueError('No prepared clip found. Select a clip manifest or supply --clip-manifest.')
+            from clip_preview import ClipPreview
+            self.preview = ClipPreview(self.manifest, renderer=renderer)
+        return self.preview
+
+    def close(self):
+        if self.preview is not None:
+            self.preview.close()
+            self.preview = None
+
+
 class MeshViewer:
-    def __init__(self, directory, *, single_render=False, stock_dir=None):
+    def __init__(self, directory, *, single_render=False, stock_dir=None, clip_manifest=None):
         self.directory = directory
         self.stock_dir = stock_dir
+        if clip_manifest is None and stock_dir is not None:
+            clip_manifest = stock_dir.parent / 'clip-sample' / 'manifest.json'
+        self.clip = ClipSession(clip_manifest)
         self.profiles = {}
         self.models = {}
         self.game_version = None
@@ -129,6 +165,7 @@ class MeshViewer:
 
     def require_enabled(self):
         if not self.enabled():
+            self.clip.close()
             if self.switcher is not None:
                 self.switcher.frames.clear()
             self.asset = None
@@ -210,6 +247,11 @@ class MeshViewer:
         try:
             self.require_enabled()
             name, args = params.get('name'), params.get('arguments', {})
+            if name in ('inspect_clip', 'render_clip_frame'):
+                try:
+                    return self.clip_tool(name, args)
+                except (KeyError, TypeError, IndexError, OverflowError) as error:
+                    raise ValueError(f'Invalid prepared clip data: {error}') from error
             if name in ('list_profiles', 'render_selection'):
                 return self.selection_tool(name, args)
             if name == 'diagnose_mods':
@@ -257,6 +299,35 @@ class MeshViewer:
             return {'content': [message('A required local mesh file is unavailable.')], 'isError': True}
         except ValueError as error:
             return {'content': [message(str(error))], 'isError': True}
+
+    def clip_tool(self, name, args):
+        if not isinstance(args, dict):
+            raise ValueError('Supply clip arguments as a JSON object.')
+        if name == 'inspect_clip':
+            if args:
+                raise ValueError('inspect_clip takes no arguments.')
+            content = [message(json.dumps(self.clip.load(self.renderer).report))]
+        else:
+            frame, size, yaw = args.get('frame'), args.get('size', 512), args.get('yaw', 12)
+            if args.keys() - {'frame', 'size', 'yaw'} or type(frame) is not int or frame < 0:
+                raise ValueError('Specify a zero-based frame index and optional size and yaw.')
+            if (type(size) is not int or not 128 <= size <= 1024
+                    or type(yaw) not in (int, float) or not -360 <= yaw <= 360):
+                raise ValueError('Use a size between 128 and 1024 and a yaw between -360 and 360.')
+            clip = self.clip.load(self.renderer)
+            self.require_enabled()
+            if frame >= clip.frame_count:
+                raise ValueError(f'Select a frame from 0 through {clip.frame_count - 1}.')
+            if self.renderer is not None:
+                clip.renderer = self.renderer
+            try:
+                png, info = clip.render(frame=frame, size=size, yaw=yaw)
+            finally:
+                self.renderer = clip.renderer
+            content = [message(json.dumps(info)),
+                       {'type': 'image', 'mimeType': 'image/png', 'data': base64.b64encode(png).decode('ascii')}]
+        self.require_enabled()
+        return {'content': content}
 
     def stock_coverage(self, model):
         if self.coverage is None:
@@ -449,6 +520,7 @@ def main():
     parser.add_argument('--render-scene', type=Path, help='Render one local JSON outfit description and exit')
     parser.add_argument('--output', type=Path, help='Destination PNG for --render-scene')
     parser.add_argument('--stock-dir', type=Path, help='Prepared stock cache (defaults to stock beside the viewer)')
+    parser.add_argument('--clip-manifest', type=Path, help='Prepared offline clip for inspect_clip and render_clip_frame')
     parser.add_argument('--mod', help='Render one prepared mod by name')
     parser.add_argument('--diagnose', action='store_true', help='Check all prepared mods, or one selected with --mod')
     parser.add_argument('--report', type=Path, help='Write the diagnostic JSON report to this file')
@@ -494,7 +566,7 @@ def main():
         args.output.write_bytes(base64.b64decode(result['content'][1]['data']))
         print(result['content'][0]['text'])
         return
-    viewer = MeshViewer(directory, stock_dir=stock_dir)
+    viewer = MeshViewer(directory, stock_dir=stock_dir, clip_manifest=args.clip_manifest)
     for line in sys.stdin.buffer:
         try:
             request = json.loads(line.decode('utf-8'))

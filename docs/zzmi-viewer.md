@@ -114,3 +114,15 @@ With an existing D3D11 RenderDoc capture, run the packaged console tool from Pow
 ```
 
 The replay tool executes the captured GPU commands through a selected event. It saves the bound color target as `target.png` and the event ID, draw and resource details as `event.json`. Specify a numeric event ID to inspect an intermediate pass. The last draw may target an intermediate image. Captures describe one recorded state and have no timing guarantee for live switches. The source equivalent is `tools/ZZMIViewer/replay_rdc.py` with the same arguments.
+
+### Inspect an authored animation
+
+Choose **Animation clip…** in the desktop viewer to open a prepared clip, play or pause, or select a numbered frame. The included 3.4 Trigger sample pairs her stock LOD3 mesh and skeleton with the archive's MainCity sprint loop. Its 36 source frames span 0.6 seconds at 60 Hz. The renderer uses all 190 bones. The character view frames the three body and face groups. The rifle group is positioned below the body throughout this clip and is excluded from this view.
+
+The stdio agent tools `inspect_clip` and `render_clip_frame` use the host-selected sample. For example, send `{"frame":18,"size":384,"yaw":12}` to `render_clip_frame`. Set `--clip-manifest` to select another prepared sample. The service reports clip coverage and returns the rendered PNG. The sample uses the viewer's materials and lighting. Source frame rate describes authored motion and does not measure renderer throughput.
+
+To rebuild this particular sample from the 3.4 archive and a compatible stock index, supply your local paths and choose a new output directory.
+
+```powershell
+python tools/ZZMIViewer/prepare_clip.py --game-dir "$game" --reader "$reader" --dotnet "$dotnet" --work-dir "$cache" --index-dir "$stockIndex" --archive 97381107.blk --mesh Avatar_Female_Size03_Trigger_LOD3 --clip Avatar_Female_Size03_Trigger_Ani_MainCity_Sprint_Loop --preview-groups 0 1 2 --follow-path Bip001 --output "$newDirectory"
+```

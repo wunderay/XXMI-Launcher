@@ -7,10 +7,147 @@ import json
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from time import monotonic
 
 from PIL import Image, ImageTk
-from server import MeshViewer
+from server import ClipSession, MeshViewer
 from switcher import LatestPreview, Switcher
+
+
+class ClipWindow:
+    def __init__(self, parent, manifest):
+        self.window = tk.Toplevel(parent)
+        self.window.title('Animation clip')
+        self.window.protocol('WM_DELETE_WINDOW', self.close)
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.session = ClipSession(manifest)
+        self.manifest = manifest
+        self.ticket = None
+        self.closed = False
+        self.play_start = None
+        self.count = 0
+        self.fps = 0
+        bar = ttk.Frame(self.window, padding=8)
+        bar.pack(fill='x')
+        ttk.Button(bar, text='Open clip…', command=self.choose).pack(side='left')
+        self.play = ttk.Button(bar, text='Play', command=self.toggle, state='disabled')
+        self.play.pack(side='left', padx=8)
+        ttk.Label(bar, text='Frame').pack(side='left')
+        self.frame = tk.StringVar(value='0', master=self.window)
+        self.spin = ttk.Spinbox(bar, from_=0, to=0, width=5, textvariable=self.frame,
+                                command=self.select_frame, state='disabled')
+        self.spin.pack(side='left', padx=4)
+        self.spin.bind('<Return>', self.select_frame)
+        self.range = ttk.Label(bar)
+        self.range.pack(side='left')
+        self.picture = ttk.Label(self.window, anchor='center')
+        self.picture.pack(fill='both', expand=True)
+        self.note = ttk.Label(self.window, wraplength=510, padding=8)
+        self.note.pack(fill='x')
+        self.window.geometry('540x620')
+        if manifest and manifest.is_file():
+            self.request(0)
+        else:
+            self.note.configure(text='Open a prepared clip manifest to preview its frames.')
+
+    def choose(self):
+        filename = filedialog.askopenfilename(parent=self.window, title='Open a prepared clip manifest',
+                                              filetypes=[('Clip manifest', '*.json')])
+        if filename:
+            self.pause()
+            self.manifest = Path(filename)
+            self.count = 0
+            self.frame.set('0')
+            self.range.configure(text='')
+            self.spin.state(['disabled'])
+            self.play.state(['disabled'])
+            self.picture.configure(image='')
+            self.request(0)
+
+    def pause(self):
+        self.play_start = None
+        self.play.configure(text='Play')
+
+    def select_frame(self, *_):
+        self.pause()
+        try:
+            frame = int(self.frame.get())
+            if not 0 <= frame < self.count:
+                raise ValueError
+        except ValueError:
+            self.note.configure(text=f'Enter a frame from 0 to {self.count - 1}.')
+            return
+        self.request(frame)
+
+    def toggle(self):
+        if self.play_start is not None:
+            self.pause()
+            return
+        try:
+            frame = int(self.frame.get())
+            if not 0 <= frame < self.count:
+                raise ValueError
+        except ValueError:
+            self.select_frame()
+            return
+        self.play_start = monotonic() - frame / self.fps
+        self.play.configure(text='Pause')
+        self.request(frame)
+
+    def sample(self, manifest, frame):
+        if manifest != self.session.manifest:
+            self.session.close()
+            self.session = ClipSession(manifest)
+        clip = self.session.load()
+        png, _ = clip.render(frame=frame, size=512, yaw=12)
+        return png, clip.name, clip.frame_count, clip.fps
+
+    def request(self, frame):
+        if self.ticket is not None:
+            self.ticket.cancel()
+        if self.count == 0:
+            self.note.configure(text='Loading clip…')
+        ticket = self.ticket = self.pool.submit(self.sample, self.manifest, frame)
+
+        def ready():
+            if self.closed or self.ticket is not ticket:
+                return
+            if not ticket.done():
+                self.window.after(12, ready)
+                return
+            try:
+                png, name, self.count, self.fps = ticket.result()
+                with Image.open(BytesIO(png)) as source:
+                    self.picture.image = ImageTk.PhotoImage(source, master=self.window)
+                self.picture.configure(image=self.picture.image)
+                self.spin.configure(to=self.count - 1, state='normal')
+                self.range.configure(text=f' / {self.count - 1}')
+                self.play.state(['!disabled'] if self.count > 1 and self.fps > 0 else ['disabled'])
+                self.note.configure(text=f'{name}   ·   {self.fps:g} fps   ·   {frame / self.fps:.3f} s')
+            except Exception as error:
+                self.pause()
+                self.note.configure(text=str(error) or type(error).__name__)
+                return
+            if self.play_start is not None:
+                def advance():
+                    if self.closed or self.ticket is not ticket or self.play_start is None:
+                        return
+                    following = int((monotonic() - self.play_start) * self.fps) % self.count
+                    self.frame.set(str(following))
+                    self.request(following)
+                self.window.after(max(1, round(1000 / self.fps)), advance)
+        self.window.after(5, ready)
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.ticket is not None:
+            self.ticket.cancel()
+        self.pool.submit(lambda: self.session.close())
+        self.pool.shutdown(wait=False)
+        self.window.destroy()
+
 
 def configured_mods(start):
     for parent in (start, *start.parents):
@@ -30,6 +167,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--assets-dir', type=Path)
     parser.add_argument('--stock-dir', type=Path)
+    parser.add_argument('--clip-manifest', type=Path, help='Open the selected offline clip')
     parser.add_argument('--mod', help='Initial selection, if present')
     parser.add_argument('--stock', action='store_true', help='Start with the unmodified model')
     args=parser.parse_args()
@@ -47,7 +185,8 @@ def main():
     if not assets or not cache:
         root.destroy();return
     try:
-        viewer = MeshViewer(assets.resolve(), stock_dir=cache.resolve(), single_render=True)
+        viewer = MeshViewer(assets.resolve(), stock_dir=cache.resolve(), single_render=True,
+                            clip_manifest=args.clip_manifest)
         browser = Switcher(viewer)
         if not browser.labels:
             raise ValueError('The stock library has no mod profiles.')
@@ -90,6 +229,15 @@ def main():
         row=5, column=0, sticky='w', pady=(0, 14))
     checks = ttk.Frame(panel)
     checks.grid(row=6, column=0, sticky='ew')
+    clip_window = None
+
+    def open_clip():
+        nonlocal clip_window
+        if clip_window is None or clip_window.closed:
+            clip_window = ClipWindow(root, viewer.clip.manifest)
+        else:
+            clip_window.window.lift()
+    ttk.Button(panel, text='Animation clip…', command=open_clip).grid(row=7, column=0, sticky='ew', pady=(6, 0))
 
     stage = tk.Frame(root, bg='#1c2129')
     stage.grid(row=0, column=1, sticky='nsew', padx=12, pady=12)
@@ -355,9 +503,17 @@ def main():
     all_button.pack(side='left', expand=True, fill='x')
     root.deiconify()
     root.after(20, render)
+    if args.clip_manifest:
+        root.after(30, open_clip)
     try:
         root.mainloop()
     finally:
+        if clip_window is not None and not clip_window.closed:
+            # The parent can close while the clip's worker is sampling a frame.
+            try:
+                clip_window.close()
+            except tk.TclError:
+                pass
         previews.close()
         pool.shutdown(wait=True)
 

@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 SERVER = Path(__file__).resolve().parents[1] / 'tools' / 'ZZMIViewer' / 'server.py'
@@ -171,10 +171,70 @@ class ZZMIViewerTests(unittest.TestCase):
         self.assertEqual([response['id'] for response in responses], [1, 2, 3])
         self.assertEqual(responses[0]['result']['protocolVersion'], '2025-06-18')
         self.assertEqual({tool['name'] for tool in responses[1]['result']['tools']},
-                         {'inspect_mesh', 'render_mesh', 'render_model', 'diagnose_mods', 'list_profiles', 'render_selection'})
+                         {'inspect_mesh', 'render_mesh', 'render_model', 'diagnose_mods', 'list_profiles',
+                          'render_selection', 'inspect_clip', 'render_clip_frame'})
         self.assertEqual(json.loads(responses[2]['result']['content'][0]['text'])['index_candidates'], ['ResourceBodyIndex'])
         self.marker.unlink()
         self.assertTrue(self.ask('inspect_mesh', source='mod.ini')['isError'])
+
+    def test_clip_scope_and_revocation_during_render(self):
+        self.assertTrue(self.ask('inspect_clip')['isError'])
+        self.marker.touch()
+        self.assertTrue(self.ask('inspect_clip')['isError'])
+        manifest = self.directory / 'chosen.json'
+        manifest.touch()
+        self.viewer.clip.manifest = manifest
+        clip = Mock(frame_count=3, report={'frame_count': 3, 'name': 'Preview'})
+        module = Mock()
+        module.ClipPreview.return_value = clip
+        with patch.dict(sys.modules, {'clip_preview': module}):
+            info = self.ask('inspect_clip')
+            self.assertEqual(json.loads(info['content'][0]['text']), clip.report)
+            self.assertTrue(self.ask('inspect_clip', manifest='../other.json')['isError'])
+            self.assertTrue(self.ask('render_clip_frame', frame=1, manifest='../other.json')['isError'])
+            for frame in (-1, 3, 1.5, True):
+                self.assertTrue(self.ask('render_clip_frame', frame=frame)['isError'])
+            clip.render.return_value = b'pixels', {'frame': 2}
+            result = self.ask('render_clip_frame', frame=2, size=128)
+            self.assertEqual(base64.b64decode(result['content'][1]['data']), b'pixels')
+            self.assertIs(self.viewer.renderer, clip.renderer)
+            def revoke(**kwargs):
+                self.marker.unlink()
+                return b'private', {}
+            clip.render.side_effect = revoke
+            result = self.ask('render_clip_frame', frame=0)
+            self.assertTrue(result['isError'])
+            self.assertEqual([c['type'] for c in result['content']], ['text'])
+            self.assertIsNone(self.viewer.clip.preview)
+            clip.close.assert_called_once()
+            self.marker.touch()
+            self.assertFalse(self.ask('inspect_clip').get('isError'))
+            self.assertEqual(module.ClipPreview.call_count, 2)
+
+    def test_prepared_clip_and_mesh_share_stdio_renderer(self):
+        manifest = SERVER.parents[2] / '!BUILD/ZZZ Viewer/clip-sample/manifest.json'
+        if not manifest.is_file() or not all(find_spec(p) for p in ('numpy', 'moderngl', 'glcontext', 'PIL')):
+            self.skipTest('Requires the optional prepared clip and offscreen viewer dependencies.')
+        self.marker.touch()
+        calls = [('inspect_clip', {}), ('render_mesh', {'source': 'Mesh.fmt', 'size': 128}),
+                 ('render_clip_frame', {'frame': 0, 'size': 128}), ('render_clip_frame', {'frame': 18, 'size': 128}),
+                 ('render_mesh', {'source': 'Mesh.fmt', 'size': 128}), ('render_clip_frame', {'frame': 0, 'size': 128})]
+        lines = [json.dumps({'jsonrpc': '2.0', 'id': i, 'method': 'tools/call',
+                             'params': {'name': tool, 'arguments': args}}) for i, (tool, args) in enumerate(calls)]
+        process = subprocess.run([sys.executable, str(SERVER), '--assets-dir', str(self.directory),
+                                  '--clip-manifest', str(manifest)], text=True, capture_output=True,
+                                 input='\n'.join(lines) + '\n', timeout=60, check=True)
+        results = [json.loads(line)['result'] for line in process.stdout.splitlines()]
+        self.assertEqual(len(results), len(calls))
+        for result in results:
+            if result.get('isError') and 'Could not start the standalone OpenGL' in result['content'][0]['text']:
+                self.skipTest('Offscreen context unavailable')
+            self.assertFalse(result.get('isError'), result['content'][0])
+        self.assertGreater(json.loads(results[0]['content'][0]['text'])['frame_count'], 18)
+        images = [result['content'][1]['data'] for result in results[1:]]
+        self.assertEqual(images[0], images[3])
+        self.assertEqual(images[1], images[4])
+        self.assertNotEqual(images[1], images[2])
 
     def test_rejects_external_paths_and_linked_assets(self):
         self.marker.touch()
