@@ -9,6 +9,8 @@ from PIL import Image
 import numpy as np
 
 from stock_cache import GameLibrary, pack_obj
+from stock_diffuse import diffuse_fallback, texture_reference
+from playable_roster import BASE_AGENTS, MATERIAL_ALIASES, add_playable_sources, roster_coverage, stock_components, stock_material
 from stock_profiles import commands, initial_variables, mod_draws, profiles, qualified_texture, tables, norm, value
 
 # Localized character labels in component tables differ from the game's resource IDs.
@@ -31,7 +33,7 @@ def signature(name):
 
 def actor_for(key):
     base,variant=VARIANTS.get(key,(key,''))
-    return ACTORS.get(norm(base),base),variant
+    return BASE_AGENTS.get(base,ACTORS.get(norm(base),base)),variant
 
 def select_meshes(game, actor, variant, overrides):
     config=overrides.get(actor+('/'+variant if variant else ''),{})
@@ -166,16 +168,22 @@ def extra_slots(name,entries):
 def compile_library(game, mods, component_dir, out, overrides, *, stock_models=()):
     shared_textures = {}
     hs=tables(component_dir);groups=profiles(mods,hs,shared_textures)
+    stock_models=tuple(stock_models)
+    if 'ZhuYuan' in stock_models:
+        add_playable_sources(game)
     for stock_model in stock_models:
         if not any(key == stock_model for key, _ in groups.values()):
             if stock_model in groups:
                 raise ValueError(f'Stock model name conflicts with an outfit: {stock_model}')
             groups[stock_model] = (stock_model, [])
     plans={}; mesh_names=set()
+    standalone={key for key,entries in groups.values() if not entries}
     for name,(key,entries) in groups.items():
         if key not in plans:
             actor,variant=actor_for(key)
             picked=select_meshes(game,actor,variant,overrides)
+            if not entries and not variant and 'meshes' not in overrides.get(actor,{}):
+                picked=stock_components(game,actor,picked)
             plans[key]=(actor,variant,picked)
             mesh_names.update(picked)
     missing=[k for k,(_,_,names) in plans.items() if not names]
@@ -183,7 +191,7 @@ def compile_library(game, mods, component_dir, out, overrides, *, stock_models=(
     print('Exporting',len(mesh_names),'archive meshes for',len(groups),'profiles',flush=True)
     exported=game.export('Mesh',mesh_names)
     assets={};textures=set();out.mkdir(exist_ok=True,parents=True)
-    material_names=set(); required_materials=set(); configs={}
+    material_names=set(); required_materials=set(); configs={}; fallbacks={}
     for key,(actor,variant,mesh_names) in plans.items():
         parts=[]
         config=configs[key]=overrides.get(actor+('/'+variant if variant else ''),{})
@@ -222,6 +230,12 @@ def compile_library(game, mods, component_dir, out, overrides, *, stock_models=(
                     parts.append((slot,name,[spans[index]],source,{},material,group.get('slot_index',0)))
                 continue
             slot=choose_slot(label,spans,slots)
+            fallback=diffuse_fallback(actor,variant,name,[count for _,count in spans])
+            if fallback:
+                fallbacks[(key,name)]=fallback
+                material_names.add(fallback[0])
+            if actor in ('Tsubaki','Lycaon') and label.casefold()=='weapon' and not variant:
+                slot='Legs'
             tex={}
             material=config.get('materials',{}).get(name)
             if material:
@@ -232,18 +246,40 @@ def compile_library(game, mods, component_dir, out, overrides, *, stock_models=(
                     hit=choose_texture(actor,variant,label,role,game)
                     if hit:tex[field]=hit
                 material=material_for(actor,variant,label,game)
+                if key in standalone and not variant:
+                    material=stock_material(game,actor,label) or material
+                    numbered=re.fullmatch(r'Body_(\d+)',label,re.I)
+                    if numbered:
+                        for field,role in [('texture','d'),('normal_map','n'),('light_map','m'),('material_map','a')]:
+                            archive_key=f'{actor}_Body_Map{numbered[1]}_{role}'.casefold()
+                            if archive_key in game.objects['Texture2D']:
+                                tex[field]=archive_key
             if material:material_names.add(material)
-            parts.append((slot,name,spans,source,tex,material,0))
+            if actor=='Tsubaki' and label.casefold()=='hair' and not variant and len(spans)==2:
+                # The second hair submesh has the same diffuse/normal/light
+                # hashes as the body in the playable component table.
+                parts.append((slot,name,spans[:1],source,tex,material,0))
+                parts.append((slot,name,spans[1:],source,{},'mat_tsubaki_body',1))
+                material_names.add('mat_tsubaki_body')
+            else:
+                parts.append((slot,name,spans,source,tex,material,0))
         assets[key]=parts
     materials=game.export('Material',material_names)
-    for parts in assets.values():
-        for _,_,_,_,tex,material,_ in parts:
+    verified_diffuse={}
+    for key,parts in assets.items():
+        for _,mesh,_,_,tex,material,_ in parts:
             if material in materials:
                 env=json.loads(materials[material].read_text(encoding='utf-8-sig'))['m_SavedProperties']['m_TexEnvs']
                 for field,prop in [('texture','_MainTex'),('normal_map','_LightTex'),('light_map','_OtherDataTex'),('material_map','_OtherDataTex2')]:
                     ptr=env.get(prop,{}).get('m_Texture',{})
-                    candidate=(ptr.get('Name') or game.texture_ids.get(ptr.get('m_PathID'),'')).casefold()
-                    if candidate in game.objects['Texture2D']:tex[field]=candidate
+                    candidate=texture_reference(game,ptr)
+                    if candidate:tex[field]=candidate
+            fallback=fallbacks.get((key,mesh))
+            if fallback and fallback[0] in materials:
+                env=json.loads(materials[fallback[0]].read_bytes())['m_SavedProperties']['m_TexEnvs']
+                candidate=texture_reference(game,env.get('_MainTex',{}).get('m_Texture',{}))
+                if candidate and tex.setdefault('texture',candidate)==candidate:
+                    verified_diffuse[(key,mesh)]=(fallback[0],fallback[1],candidate)
             if material in required_materials and 'texture' not in tex:
                 raise ValueError(f'Cannot resolve the requested stock material {material}.')
             textures.update(tex.values())
@@ -266,7 +302,7 @@ def compile_library(game, mods, component_dir, out, overrides, *, stock_models=(
             d,c=mod_draws(mods,p,ini,slots,issues,shared_textures=shared_textures,dependencies=dependencies)
             draws.extend(d);covered.update(c)
         redirects=slot_overrides(entries,slots,mods,shared_textures=shared_textures,dependencies=dependencies)
-        stock=[];materials={};retained=[];mesh_list=[]
+        stock=[];materials={};retained=[];mesh_list=[]; archive_bindings=[]
         originals=[];part_slots=[]
         for slot,mesh,spans,source,tex,material,slot_index in assets[key]:
             maps={k:paths[v] for k,v in tex.items() if v in paths}
@@ -275,6 +311,10 @@ def compile_library(game, mods, component_dir, out, overrides, *, stock_models=(
             for i,(start,count) in enumerate(spans,slot_index):
                 # Keep vanilla materials BEFORE redirects, including replaced submeshes.
                 originals.append(dict(source=source,first_index=start,index_count=count,auto_maps=False,**maps))
+                proof=verified_diffuse.get((key,mesh))
+                if proof and 'texture' in maps:
+                    archive_bindings.append(dict(index=len(originals)-1,mesh=mesh,material=proof[0],
+                                                 diffuse=proof[2],texture=maps['texture'],evidence=proof[1]))
                 part_slots.append([slot,i])
                 mat=dict(maps)
                 for field,role in [('texture','diffuse'),('normal_map','normalmap'),('light_map','lightmap'),('material_map','materialmap')]:
@@ -300,11 +340,15 @@ def compile_library(game, mods, component_dir, out, overrides, *, stock_models=(
         models[key]=dict(actor=plans[key][0],parts=originals,part_slots=part_slots,slots=slots,complete=complete)
         if configs[key].get('preview_note'):
             models[key]['preview_note']=configs[key]['preview_note']
+        elif key in standalone and plans[key][0] in MATERIAL_ALIASES:
+            models[key]['preview_note']='Stock archive materials; accessory atlas assignments are inferred.'
         catalog[name]=dict(model=key,sources=[p.relative_to(mods).as_posix() for p in sources],parts=[p for _,p in draws],
                            stock=stock,stock_model_found=bool(mesh_list),import_findings=issues,
                            source_hashes={p.relative_to(mods).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in sources})
         audit[name]=dict(actor=plans[key][0],model=key,meshes=mesh_list,retained=retained,
                          replaced=sorted(covered),mod_draws=len(draws))
+        if archive_bindings:
+            audit[name]['stock_diffuse_repairs']=archive_bindings
     config=(game.game/'config.ini').read_text(errors='replace')
     version=re.search(r'(?m)^game_version=(.+)',config)
     payload={'format':1,'game_version':version[1].strip() if version else 'unknown','profiles':catalog,'models':models}
@@ -320,15 +364,30 @@ def main():
     p.add_argument('--index-dir',type=Path,help='Reuse shipped.json and patched.json from the same installed build')
     p.add_argument('--model-map',type=Path,help='Optional game model/skin identifier overrides')
     p.add_argument('--stock-model',action='append',default=[],help='Include an agent without an installed mod; repeat for multiple agents')
+    p.add_argument('--playable-roster',action='store_true',help='Include base agents and protagonists from the 3.4 playable roster')
     a=p.parse_args()
     game=GameLibrary(a.game_dir,a.work_dir,a.reader,a.dotnet);game.index(a.index_dir)
     model_map = a.model_map
-    if model_map is None:
-        version_text = (a.game_dir / 'config.ini').read_text(errors='replace')
-        if re.search(r'(?m)^game_version=3\.4\.\d+\s*$', version_text):
-            model_map = Path(__file__).with_name('stock-map-3.4.json')
+    version_text = (a.game_dir / 'config.ini').read_text(errors='replace')
+    known_roster = re.search(r'(?m)^game_version=3\.4\.\d+\s*$', version_text)
+    if model_map is None and known_roster:
+        model_map = Path(__file__).with_name('stock-map-3.4.json')
     config=json.loads(model_map.read_text(encoding='utf-8-sig')) if model_map else {}
-    compile_library(game,a.mods_dir.resolve(),a.component_dir,a.cache_dir,config,stock_models=a.stock_model)
+    if a.playable_roster and not known_roster:
+        p.error('--playable-roster requires a 3.4 game installation; use --stock-model for other builds.')
+    stock_models = [*a.stock_model, *(BASE_AGENTS if a.playable_roster else ())]
+    compile_library(game,a.mods_dir.resolve(),a.component_dir,a.cache_dir,config,stock_models=stock_models)
+    if a.playable_roster:
+        library=json.loads((a.cache_dir/'library.json').read_bytes())
+        inventory=json.loads((a.cache_dir/'inventory.json').read_bytes())
+        write_coverage(a.cache_dir,library,inventory)
+
+
+def write_coverage(root, library, inventory):
+    target=root/'stock-coverage.json'
+    tmp=target.with_suffix('.json.tmp')
+    tmp.write_text(json.dumps(roster_coverage(library,inventory),indent=2),encoding='utf-8')
+    tmp.replace(target)
 
 if __name__=='__main__':main()
 
