@@ -50,6 +50,23 @@ def camera_basis(yaw, pitch, axis):
     return (cy, 0, -sy), (-sy * sp, cp, -cy * sp), (sy * cp, sp, cy * cp)
 
 
+def outline_alpha(alpha, radius):
+    """Dilate the silhouette using two one-dimensional maxima."""
+    import numpy as np
+    from PIL import Image
+
+    source = np.asarray(alpha)
+    horizontal = source.copy()
+    for offset in range(1, radius + 1):
+        np.maximum(horizontal[:, offset:], source[:, :-offset], out=horizontal[:, offset:])
+        np.maximum(horizontal[:, :-offset], source[:, offset:], out=horizontal[:, :-offset])
+    result = horizontal.copy()
+    for offset in range(1, radius + 1):
+        np.maximum(result[offset:], horizontal[:-offset], out=result[offset:])
+        np.maximum(result[:-offset], horizontal[offset:], out=result[:-offset])
+    return Image.fromarray(result)
+
+
 class Renderer:
     def __init__(self):
         try:
@@ -71,6 +88,8 @@ class Renderer:
         self.bc7_upload = native_bptc_upload(self.context)
         self.assets = ExitStack()
         self.textures = ExitStack()
+        self.retained_material_set = None
+        self.retained_samplers = {}
         self.mesh = self.material = self.vao = None
         self.samplers = {}
         self.upload_counts = dict(mesh_bytes=0, texture_bytes=0, textures=0,
@@ -79,6 +98,8 @@ class Renderer:
     def release_assets(self):
         self.assets.close()
         self.textures.close()
+        self.retained_material_set = None
+        self.retained_samplers.clear()
         self.mesh = self.material = self.vao = None
         self.samplers = {}
 
@@ -112,6 +133,10 @@ class Renderer:
         self.vao, self.mesh = vao, mesh
 
     def _upload_material(self, material):
+        if self.retained_material_set is not None and id(material) in self.retained_samplers:
+            self.material = material
+            self.samplers = self.retained_samplers[id(material)]
+            return
         with ExitStack() as resources:
             samplers = {}
             for slot, name in enumerate(('base_color', 'normal_map', 'light_map', 'material_map')):
@@ -138,8 +163,12 @@ class Renderer:
                 tex.filter = min_filter, self.gl.LINEAR
                 self.upload_counts['textures'] += 1
                 samplers[slot] = tex
-            self.textures.close()
-            self.textures = resources.pop_all()
+            if self.retained_material_set is None:
+                self.textures.close()
+                self.textures = resources.pop_all()
+            else:
+                self.textures.enter_context(resources.pop_all())
+                self.retained_samplers[id(material)] = samplers
         self.samplers, self.material = samplers, material
 
     def render(self, mesh, *, material=None, texture=None, alpha_cutoff=0, **camera):
@@ -149,8 +178,8 @@ class Renderer:
 
     def render_parts(self, parts, minimum, maximum, axis, *, size=512, yaw=20.0, pitch=12.0,
                      up_axis=None, shading='character', light_yaw=-30, light_pitch=38, outline=1,
-                     object_to_clip=None, reverse_z=False, width=None, height=None):
-        from PIL import ImageFilter
+                     object_to_clip=None, reverse_z=False, width=None, height=None, material_set=None,
+                     as_image=False):
         def angle(value, low, high):
             return type(value) in (float, int) and low <= value <= high
         if (type(size) is not int or not 128 <= size <= 1024 or not angle(yaw, -360, 360)
@@ -181,6 +210,11 @@ class Renderer:
                          use_draw_matrix=object_to_clip is not None, reverse_z=reverse_z,
                          aspect_scale=(min(width, height) / width, min(width, height) / height))
         frame_size = (width * 2, height * 2)
+        if self.retained_material_set is not material_set:
+            self.textures.close()
+            self.retained_samplers.clear()
+            self.retained_material_set = material_set
+            self.material, self.samplers = None, {}
         try:
             with ExitStack() as frame:
                 target = self.context.simple_framebuffer(frame_size, components=4)
@@ -207,8 +241,11 @@ class Renderer:
         canvas = self.image.new('RGB', foreground.size, (28, 33, 41))
         alpha = foreground.getchannel('A')
         if shading == 'character' and outline:
-            canvas.paste((33, 25, 39), (0, 0, *frame_size), alpha.filter(ImageFilter.MaxFilter(4 * outline + 1)))
+            canvas.paste((33, 25, 39), (0, 0, *frame_size), outline_alpha(alpha, 2 * outline))
         canvas.paste(foreground, mask=alpha)
+        image = canvas.resize((width, height), self.image.Resampling.LANCZOS)
+        if as_image:
+            return image
         output = BytesIO()
-        canvas.resize((width, height), self.image.Resampling.LANCZOS).save(output, 'PNG', compress_level=1)
+        image.save(output, 'PNG', compress_level=1)
         return output.getvalue()

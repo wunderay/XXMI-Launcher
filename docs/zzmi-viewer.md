@@ -128,3 +128,5 @@ python tools/ZZMIViewer/prepare_clip.py --game-dir "$game" --reader "$reader" --
 ```
 
 To locate other source clips, run `python tools/ZZMIViewer/inventory_animations.py lookup "$clipIndex" Evelyn MainCity_Run_Loop --limit 1` with the prepared `animation-clips.json.gz`. Each result identifies its archive layer, block and PathID. The 3.4 inventory preserves distinct occurrences of the same clip name in shipped and patched blocks. A matching record still requires a compatible mesh, skeleton and set of animation tracks for playback.
+
+The clip window keeps completed images for loops that fit its 48 MiB image budget. Playback follows the source clock, and reopening a manifest refreshes the loop. The agent renders each requested frame and reports the mesh and texture uploads for that request. The clip sampler retains small pose sets and material textures within separate memory limits. Compare first-frame, subsequent render and cached desktop playback measurements separately.

@@ -4,10 +4,12 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 from io import BytesIO
 import json
+import sys
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
-from time import monotonic
+from time import perf_counter
+from math import ceil
 
 from PIL import Image, ImageTk
 from server import ClipSession, MeshViewer
@@ -23,8 +25,12 @@ class ClipWindow:
         self.session = ClipSession(manifest)
         self.manifest = manifest
         self.ticket = None
+        self.request_id = 0
+        self.photos = {}
+        self.clip_name = ''
         self.closed = False
         self.play_start = None
+        self.playback_timer = None
         self.count = 0
         self.fps = 0
         bar = ttk.Frame(self.window, padding=8)
@@ -56,6 +62,8 @@ class ClipWindow:
         if filename:
             self.pause()
             self.manifest = Path(filename)
+            self.photos.clear()
+            self.pool.submit(lambda: self.session.close())
             self.count = 0
             self.frame.set('0')
             self.range.configure(text='')
@@ -66,6 +74,9 @@ class ClipWindow:
 
     def pause(self):
         self.play_start = None
+        if self.playback_timer is not None:
+            self.playback_timer.timeEndPeriod(1)
+            self.playback_timer = None
         self.play.configure(text='Play')
 
     def select_frame(self, *_):
@@ -90,21 +101,47 @@ class ClipWindow:
         except ValueError:
             self.select_frame()
             return
-        self.play_start = monotonic() - frame / self.fps
+        if sys.platform == 'win32':
+            import ctypes
+            timer = ctypes.windll.winmm
+            if timer.timeBeginPeriod(1) == 0:
+                self.playback_timer = timer
+        self.play_start = perf_counter() - frame / self.fps
         self.play.configure(text='Pause')
-        self.request(frame)
+        self.request(frame, tick=frame)
 
     def sample(self, manifest, frame):
         if manifest != self.session.manifest:
             self.session.close()
             self.session = ClipSession(manifest)
         clip = self.session.load()
-        png, _ = clip.render(frame=frame, size=512, yaw=12)
-        return png, clip.name, clip.frame_count, clip.fps
+        image, _ = clip.render(frame=frame, size=512, yaw=12, as_image=True)
+        return image, clip.name, clip.frame_count, clip.fps
 
-    def request(self, frame):
+    def request(self, frame, *, tick=None):
         if self.ticket is not None:
             self.ticket.cancel()
+            self.ticket = None
+        self.request_id += 1
+        request_id = self.request_id
+        def display(photo):
+            self.picture.image = photo
+            self.picture.configure(image=photo)
+            self.note.configure(text=f'{self.clip_name}   ·   {self.fps:g} fps   ·   {frame / self.fps:.3f} s')
+            if self.play_start is not None and tick is not None:
+                def advance():
+                    if self.closed or self.request_id != request_id or self.play_start is None:
+                        return
+                    next_tick = max(tick + 1, int((perf_counter() - self.play_start) * self.fps))
+                    following = next_tick % self.count
+                    self.frame.set(str(following))
+                    self.request(following, tick=next_tick)
+                deadline = self.play_start + (tick + 1) / self.fps
+                self.window.after(max(0, ceil(1000 * (deadline - perf_counter()))), advance)
+
+        if frame in self.photos:
+            display(self.photos[frame])
+            return
         if self.count == 0:
             self.note.configure(text='Loading clip…')
         ticket = self.ticket = self.pool.submit(self.sample, self.manifest, frame)
@@ -113,35 +150,29 @@ class ClipWindow:
             if self.closed or self.ticket is not ticket:
                 return
             if not ticket.done():
-                self.window.after(12, ready)
+                self.window.after(4 if tick is not None else 12, ready)
                 return
             try:
-                png, name, self.count, self.fps = ticket.result()
-                with Image.open(BytesIO(png)) as source:
-                    self.picture.image = ImageTk.PhotoImage(source, master=self.window)
-                self.picture.configure(image=self.picture.image)
+                image, self.clip_name, self.count, self.fps = ticket.result()
+                photo = ImageTk.PhotoImage(image, master=self.window)
+                if self.count * image.width * image.height * 4 <= 48 * 1024**2:
+                    self.photos[frame] = photo
                 self.spin.configure(to=self.count - 1, state='normal')
                 self.range.configure(text=f' / {self.count - 1}')
                 self.play.state(['!disabled'] if self.count > 1 and self.fps > 0 else ['disabled'])
-                self.note.configure(text=f'{name}   ·   {self.fps:g} fps   ·   {frame / self.fps:.3f} s')
+                display(photo)
             except Exception as error:
                 self.pause()
                 self.note.configure(text=str(error) or type(error).__name__)
                 return
-            if self.play_start is not None:
-                def advance():
-                    if self.closed or self.ticket is not ticket or self.play_start is None:
-                        return
-                    following = int((monotonic() - self.play_start) * self.fps) % self.count
-                    self.frame.set(str(following))
-                    self.request(following)
-                self.window.after(max(1, round(1000 / self.fps)), advance)
         self.window.after(5, ready)
 
     def close(self):
         if self.closed:
             return
+        self.pause()
         self.closed = True
+        self.photos.clear()
         if self.ticket is not None:
             self.ticket.cancel()
         self.pool.submit(lambda: self.session.close())

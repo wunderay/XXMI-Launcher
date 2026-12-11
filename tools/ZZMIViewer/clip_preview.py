@@ -163,6 +163,7 @@ class ClipPreview:
             raise ValueError('Invalid preview submesh selection.')
         self.visible = visible
         self.bounds = None
+        self.sampled_poses = None
         self.anchor = None
         if spec.get('follow_path'):
             self.anchor = crc32(spec['follow_path'].encode('utf-8'))
@@ -219,31 +220,51 @@ class ClipPreview:
         if self.bounds is None:
             used = np.unique(np.concatenate([self.groups[i] for i in self.visible]))
             low, high = np.full(3, np.inf), np.full(3, -np.inf)
+            # The bounds pass already evaluates every source pose. Small clips
+            # can replay those immutable arrays at any camera angle.
+            pose_bytes = len(self.positions) * (3 + 3 + 4) * 4
+            sampled = [] if self.frame_count * pose_bytes <= 32 * 1024**2 else None
             for frame in range(self.frame_count):
-                points = self.skin(frame)[0][used] - self.camera_offset(frame)
+                pose = self.skin(frame)
+                points = pose[0][used] - self.camera_offset(frame)
+                if sampled is not None:
+                    sampled.append(pose)
                 low, high = np.minimum(low, points.min(axis=0)), np.maximum(high, points.max(axis=0))
             self.bounds = low, high
+            self.sampled_poses = sampled
         return self.bounds
 
-    def render(self, frame=0, size=512, yaw=12):
-        positions, normals, tangents = self.skin(frame)
+    def render(self, frame=0, size=512, yaw=12, *, as_image=False):
+        if type(frame) is not int or not 0 <= frame < self.frame_count:
+            raise ValueError(f'Select a source frame from 0 to {self.frame_count - 1}.')
         if self.renderer is None:
             self.renderer = Renderer()
         if self.materials is None:
             self.materials = {i: {k: load_texture(self.root, name, versions=self.versions).transpose(
                 self.renderer.image.Transpose.FLIP_TOP_BOTTOM) for k, name in self.maps[i]['maps'].items()}
                 for i in self.visible}
+            # Keep the clip's fixed textures on the GPU across poses. Large clips
+            # keep streaming one material at a time to limit resident memory.
+            base_bytes = sum(im.width * im.height * 4 for maps in self.materials.values() for im in maps.values())
+            self.resident_materials = self.materials if base_bytes <= 128 * 1024**2 else None
         offset = self.camera_offset(frame)
         low, high = (bound + offset for bound in self.camera_bounds())
+        positions, normals, tangents = self.skin(frame) if self.sampled_poses is None else self.sampled_poses[frame]
         parts = [(Mesh(positions, self.groups[i], low, high, self.uv, normals, tangents), self.materials[i], 0)
                  for i in self.visible]
-        png = self.renderer.render_parts(parts, low, high, 'y', size=size, yaw=yaw, pitch=4)
-        return png, dict(self.report, frame=frame, seconds=frame/self.fps, camera_offset=offset.tolist())
+        before = self.renderer.upload_counts.copy()
+        pixels = self.renderer.render_parts(parts, low, high, 'y', size=size, yaw=yaw, pitch=4,
+                                            material_set=self.resident_materials, as_image=as_image)
+        uploads = {k: v - before[k] for k, v in self.renderer.upload_counts.items()}
+        return pixels, dict(self.report, frame=frame, seconds=frame/self.fps, camera_offset=offset.tolist(),
+                         gpu_uploads=uploads)
 
     def close(self):
         if self.renderer is not None:
             self.renderer.release_assets()
         self.materials = None
+        self.resident_materials = None
+        self.sampled_poses = self.bounds = None
 
 
 def main():

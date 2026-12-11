@@ -11,6 +11,20 @@ VIEWER = Path(__file__).resolve().parents[1] / 'tools' / 'ZZMIViewer'
 
 
 class ZZMIViewerTextureTest(unittest.TestCase):
+    @unittest.skipUnless(find_spec('numpy') and find_spec('PIL'), 'Viewer image dependencies required')
+    def test_outline_matches_reference_at_edges_and_across_tile_sizes(self):
+        import numpy as np
+        from PIL import Image, ImageFilter
+        from render import outline_alpha
+
+        rng = np.random.default_rng(42)
+        for shape in ((1, 7), (15, 1), (9, 13), (32, 47)):
+            alpha = Image.fromarray(rng.integers(0, 256, size=shape, dtype=np.uint8))
+            for radius in (2, 4, 6):
+                with self.subTest(shape=shape, radius=radius):
+                    expected = alpha.filter(ImageFilter.MaxFilter(2 * radius + 1))
+                    self.assertEqual(outline_alpha(alpha, radius).tobytes(), expected.tobytes())
+
     @unittest.skipUnless(sys.platform == 'win32' and find_spec('moderngl'), 'Native OpenGL upload requires Windows')
     def test_native_bc6h_gpu_round_trip(self):
         import ctypes
