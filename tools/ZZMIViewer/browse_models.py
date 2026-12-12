@@ -15,10 +15,25 @@ from server import ClipCatalog, ClipSession, MeshViewer
 from switcher import LatestPreview, Switcher
 
 
+def layer_name(variable):
+    return {'$ev_draw_top':'Hide top', '$ev_draw_waist':'Hide belt',
+            '$ev_draw_boots':'Hide boots', '$ev_draw_gloves':'Hide gloves',
+            '$ev_draw_stocking':'Hide legwear'}.get(variable,variable[1:])
+
+
+def region_labels(controls):
+    names = {'bust': 'Breasts', 'glutes': 'Ass'}
+    keys = [control.variable for control in controls]
+    if 'legs' in keys and 'glutes' not in keys:
+        names['hips'] = 'Hips & Ass'
+    return [names.get(key, key.replace('_', ' ').title()) for key in keys]
+
+
 class ClipWindow:
-    def __init__(self, parent, manifest, catalog=None):
+    def __init__(self, parent, manifest, catalog=None, model=None):
         self.window = tk.Toplevel(parent)
-        self.window.title('Animation clip')
+        self.window.title('ZZZ animations')
+        self.local_key = self.local_clip = self.outfit_viewer = None
         self.window.protocol('WM_DELETE_WINDOW', self.close)
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.catalog = catalog or ClipCatalog(None, manifest)
@@ -33,6 +48,8 @@ class ClipWindow:
         self.playback_timer = None
         self.count = 0
         self.fps = 0
+        from motion_panel import ArchivePicker
+        self.picker = ArchivePicker(self.window, self.open_manifest, model, Path(__file__).resolve().parent)
         chooser = ttk.Frame(self.window, padding=(8, 8, 8, 0))
         chooser.pack(fill='x')
         ttk.Label(chooser, text='Prepared clip').pack(side='left', padx=(0, 6))
@@ -56,9 +73,12 @@ class ClipWindow:
         self.picture.pack(fill='both', expand=True)
         self.note = ttk.Label(self.window, wraplength=510, padding=8)
         self.note.pack(fill='x')
-        self.window.geometry('540x620')
+        self.window.geometry('680x745' if self.picker.library else '540x620')
         self.refresh()
-        if self.entries:
+        if self.picker.library is not None and not manifest:
+            self.note.configure(text='Choose a game clip and select Load clip. First use prepares local files. '
+                                     'Prepared clips are also available below the search box.')
+        elif self.entries:
             self.selector.current(0)
             self.select_prepared()
         else:
@@ -90,8 +110,10 @@ class ClipWindow:
     def open_manifest(self, manifest):
         self.pause()
         self.manifest = manifest
+        if isinstance(manifest, tuple):
+            self.selector.set('')
         self.photos.clear()
-        self.pool.submit(lambda: self.session.close())
+        self.pool.submit(self.release_clip)
         self.count = 0
         self.frame.set('0')
         self.range.configure(text='')
@@ -139,9 +161,40 @@ class ClipWindow:
         self.play.configure(text='Pause')
         self.request(frame, tick=frame)
 
+    def release_clip(self):
+        self.session.close()
+        if self.local_clip is not None:
+            self.local_clip.close()
+            self.local_clip = None
+            self.local_key = None
+        if self.outfit_viewer is not None:
+            self.outfit_viewer.release_body_device()
+            self.outfit_viewer = None
+
     def sample(self, manifest, frame):
-        self.session.select(manifest)
-        clip = self.session.load()
+        if isinstance(manifest, tuple) and manifest[0] == 'local':
+            if self.local_clip is None or self.local_key != manifest:
+                self.release_clip()
+                outfit = manifest[2]
+                if outfit is None:
+                    self.local_clip = self.picker.library.open(manifest[1])
+                else:
+                    from motion_outfit import OutfitPreview
+                    from render import Renderer
+                    label, _, options, (mods_dir, stock_dir) = outfit
+                    self.outfit_viewer = MeshViewer(mods_dir, stock_dir=stock_dir, single_render=True)
+                    self.outfit_viewer.renderer = Renderer()
+                    self.local_clip = self.picker.library.open(manifest[1], renderer=self.outfit_viewer.renderer)
+                    try:
+                        self.local_clip = OutfitPreview(self.local_clip, Switcher(self.outfit_viewer), label, options)
+                    except Exception:
+                        self.release_clip()
+                        raise
+                self.local_key = manifest
+            clip = self.local_clip
+        else:
+            self.session.select(manifest)
+            clip = self.session.load()
         image, _ = clip.render(frame=frame, size=512, yaw=12, as_image=True)
         return image, clip.name, clip.frame_count, clip.fps
 
@@ -170,7 +223,10 @@ class ClipWindow:
             display(self.photos[frame])
             return
         if self.count == 0:
-            self.note.configure(text='Loading clip…')
+            if isinstance(self.manifest, tuple):
+                self.note.configure(text='Reading the local archive and preparing the model. First load may take a minute.')
+            else:
+                self.note.configure(text='Loading clip.')
         ticket = self.ticket = self.pool.submit(self.sample, self.manifest, frame)
 
         def ready():
@@ -202,7 +258,7 @@ class ClipWindow:
         self.photos.clear()
         if self.ticket is not None:
             self.ticket.cancel()
-        self.pool.submit(lambda: self.session.close())
+        self.pool.submit(self.release_clip)
         self.pool.shutdown(wait=False)
         self.window.destroy()
 
@@ -245,6 +301,7 @@ def main():
     try:
         viewer = MeshViewer(assets.resolve(), stock_dir=cache.resolve(), single_render=True,
                             clip_manifest=args.clip_manifest)
+        viewer.menu_faces = True
         browser = Switcher(viewer)
         if not browser.labels:
             raise ValueError('The stock library has no mod profiles.')
@@ -292,10 +349,14 @@ def main():
     def open_clip():
         nonlocal clip_window
         if clip_window is None or clip_window.closed:
-            clip_window = ClipWindow(root, viewer.clip.manifest, viewer.clips)
+            clip_window = ClipWindow(root, args.clip_manifest, viewer.clips, browser.model_id(choice.get()))
         else:
+            clip_window.picker.select(browser.model_id(choice.get()))
             clip_window.window.lift()
-    ttk.Button(panel, text='Animation clip…', command=open_clip).grid(row=7, column=0, sticky='ew', pady=(6, 0))
+        profile = choice.get()
+        clip_window.picker.set_outfit(None if stock.get() else profile, browser.model_id(profile),
+                                      selections.get(profile, {}), (viewer.directory, viewer.stock_dir))
+    ttk.Button(panel, text='Animations…', command=open_clip).grid(row=7, column=0, sticky='ew', pady=(6, 0))
 
     stage = tk.Frame(root, bg='#1c2129')
     stage.grid(row=0, column=1, sticky='nsew', padx=12, pady=12)
@@ -332,8 +393,21 @@ def main():
     setting.grid(row=0, column=2, padx=6)
     reset = ttk.Button(controls, text='Reset', command=lambda: reset_options())
     reset.grid(row=0, column=3)
+    body_bar = ttk.Frame(controls)
+    body_bar.grid(row=1, column=0, columnspan=4, sticky='ew', pady=(8, 0))
+    body_bar.columnconfigure(2, weight=1)
+    ttk.Label(body_bar, text='Body').grid(row=0, column=0, padx=(0, 8))
+    region = ttk.Combobox(body_bar, width=15, state='readonly')
+    region.grid(row=0, column=1)
+    amount = tk.DoubleVar(value=50)
+    scale = ttk.Scale(body_bar, from_=0, to=100, variable=amount)
+    scale.grid(row=0, column=2, sticky='ew', padx=8)
+    percent = ttk.Label(body_bar, width=6, anchor='e')
+    percent.grid(row=0, column=3)
+    amount.trace_add('write', lambda *_: percent.configure(text=f'{amount.get():.0f}%'))
+    body_bar.grid_remove()
     camera = ttk.Frame(controls)
-    camera.grid(row=1, column=0, columnspan=4, sticky='ew', pady=(8, 0))
+    camera.grid(row=2, column=0, columnspan=4, sticky='ew', pady=(8, 0))
     yaw = tk.DoubleVar(value=12)
     ttk.Label(camera, text='Yaw °').pack(side='left', padx=(0, 6))
     angle = ttk.Spinbox(camera, from_=-180, to=180, increment=15, width=6,
@@ -352,7 +426,8 @@ def main():
     previews = LatestPreview(browser)
     visible, selections = [], {}
     active_controls, image = (), None
-    selection_index = {}
+    active_body = ()
+    selection_index, body_index = {}, {}
 
     def check(all_profiles=False):
         mod=None if all_profiles else choice.get()
@@ -475,9 +550,39 @@ def main():
         selections.pop(choice.get(), None)
         render()
 
+    def show_region(*_):
+        if active_body and 0 <= region.current() < len(active_body):
+            index = body_index[choice.get()] = region.current()
+            channel = active_body[index]
+            amount.set(selections.get(choice.get(), {}).get(channel.id, channel.default) * 100)
+
+    def apply_region(*_):
+        if not active_body or not 0 <= region.current() < len(active_body):
+            return
+        channel = active_body[region.current()]
+        state = selections.setdefault(choice.get(), {})
+        selected = round(amount.get()) / 100
+        if selected == channel.default:
+            state.pop(channel.id, None)
+        else:
+            state[channel.id] = selected
+        render(keep_image=True)
+
+    region.bind('<<ComboboxSelected>>', show_region)
+    scale.bind('<ButtonRelease-1>', apply_region)
+    scale.bind('<KeyRelease>', apply_region)
+
     def bind_options(items):
-        nonlocal active_controls
-        active_controls = items
+        nonlocal active_controls, active_body
+        active_body = tuple(c for c in items if c.source == 'body')
+        if active_body:
+            region.configure(values=region_labels(active_body))
+            region.current(min(body_index.get(choice.get(), 0), len(active_body)-1))
+            show_region()
+            body_bar.grid()
+        else:
+            body_bar.grid_remove()
+        items = active_controls = tuple(c for c in items if c.source != 'body')
         setting.set('')
         setting.configure(state='disabled')
         selector.configure(state='disabled', values=[])
@@ -485,11 +590,11 @@ def main():
         reset.state(['!disabled'] if not stock.get() and selections.get(choice.get()) else ['disabled'])
         if items:
             selector.configure(state='readonly', values=[
-                f'{i+1}. {c.variable[1:]}  ·  {c.key}' for i, c in enumerate(items)])
+                f'{i+1}. {layer_name(c.variable)}  ·  {c.key}' for i, c in enumerate(items)])
             selector.current(min(selection_index.get(choice.get(), 0), len(items)-1))
             show_setting()
 
-    def render():
+    def render(*, keep_image=False):
         nonlocal image, message
         label = choice.get()
         has_mod = browser.has_mod(label)
@@ -499,12 +604,14 @@ def main():
         if not all_button.instate(['disabled']):
             check_button.state(['!disabled'] if has_mod else ['disabled'])
         previews.cancel()
-        image = None
-        message = 'Loading outfit…'
+        if not keep_image:
+            image = None
+            message = 'Loading outfit…'
         note = browser.model(label).get('preview_note', '') if vanilla else ''
         heading.set(browser.model_id(label) + ('  ·  ' + note if note else ''))
-        bind_options(())
-        status.set('Reading the selected assets…')
+        if not keep_image:
+            bind_options(())
+        status.set('Updating body geometry.' if keep_image else 'Reading the selected assets…')
         fit_image()
         try:
             degrees = yaw.get()
@@ -535,6 +642,8 @@ def main():
             except Exception as error:
                 image = None
                 message = str(error) or type(error).__name__
+                if selections.get(label) and not vanilla:
+                    reset.state(['!disabled'])
                 status.set('Preview unavailable. Select another outfit or reset the mod options.')
             fit_image()
         root.after(5, ready)
@@ -575,4 +684,3 @@ def main():
 
 if __name__ == '__main__':
     main()
-

@@ -22,3 +22,16 @@ __pycache__/
 /fps_config.json
 /Performance/
 agents/scratch/
+
+# Local viewer runtimes, archive indexes and extracted geometry
+/tools/ZZMIViewer/runtime/
+/tools/ZZMIViewer/xxmi-root.local.txt
+/tools/ZZMIViewer/viewer.local.json
+/tools/ZZMIViewer/motion-local.json
+/tools/ZZMIViewer/menu_faces.npz
+/tools/ZZMIViewer/outfit_rigs.npz
+/tools/ZZMIViewer/motion_materials.tsv.gz
+/tools/ZZMIViewer/motion_textures.tsv.gz
+/tools/ZZMIViewer/rig_index.json
+/tools/ZZMIViewer/rig_alternates.json
+/tools/ZZMIViewer/rig_variants.json

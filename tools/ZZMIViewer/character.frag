@@ -6,6 +6,7 @@ uniform vec3 toward_camera, light_dir;
 uniform sampler2D base_color, normal_map, light_map, material_map;
 uniform bool textured, has_normal_map, has_light_map, has_material_map, character;
 uniform float alpha_cutoff;
+uniform bool lens;
 out vec4 color;
 
 vec3 unit_or(vec3 v, vec3 fallback) {
@@ -63,5 +64,5 @@ void main() {
     } else {
         lit = base.rgb * (0.33 + 0.67 * abs(lambert));
     }
-    color = vec4(encoded(lit), 1.0);
+    color = vec4(encoded(lit), lens ? base.a : 1.0);
 }

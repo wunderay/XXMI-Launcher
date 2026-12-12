@@ -11,7 +11,7 @@ import sys
 from time import perf_counter_ns
 
 from geometry import asset_path, assets_current, inspect_geometry, load_mesh, read_asset
-from render import Renderer
+from render import LayeredDiffuse, Renderer
 from texture import BPTCTexture, load_texture
 
 
@@ -72,7 +72,7 @@ TOOLS = [
     },
     {
         'name': 'list_profiles',
-        'description': 'List prepared profiles with available stock and mod views. Supply a profile for its cycle controls.',
+        'description': 'List prepared profiles. Supply a profile for its cycles and normalized body controls.',
         'inputSchema': {'type': 'object', 'properties': {'profile': {'type': 'string'}}, 'additionalProperties': False},
     },
     {
@@ -223,6 +223,33 @@ class TextureResidency:
         self.bytes += size
 
 
+class SliderScene:
+    """Hold one bounded, validated rest scene while only the body parameters change."""
+    def __init__(self, parts, layers):
+        self.parts = [part.copy() for part in parts]
+        self.layers = dict(layers or {})
+        self.draws = []
+        self.versions = {}
+        self.materials = set()
+        self.bytes = 0
+
+    def append(self, source, resources, mesh, material, cutoff):
+        if id(material) not in self.materials:
+            self.materials.add(id(material))
+            for image in material.values():
+                if isinstance(image, LayeredDiffuse):
+                    self.bytes += image.size[0] * image.size[1] * 4
+                    images = image.images
+                else:
+                    images = (image,)
+                for item in images:
+                    self.bytes += len(item.data) if isinstance(item, BPTCTexture) else item.width * item.height * 6
+        if self.bytes > 640 * 1024**2:
+            return False
+        self.draws.append((source, resources, mesh, material, cutoff))
+        return True
+
+
 class MeshViewer:
     def __init__(self, directory, *, single_render=False, stock_dir=None, clip_manifest=None):
         self.directory = directory
@@ -235,14 +262,19 @@ class MeshViewer:
         self.models = {}
         self.game_version = None
         self.coverage = None
+        self.restored_hair = {}
         if stock_dir is not None:
             catalog = asset_path(stock_dir, 'library.json')
             library = json.loads(catalog.read_text(encoding='utf-8'))
             self.profiles = library['profiles']
             self.models = library.get('models', {})
             self.game_version = library.get('game_version')
+            from stock_diffuse import restore_prepared_hair
+            self.restored_hair = restore_prepared_hair(self)
         self.single_render = single_render
         self.renderer = None
+        self.fit_device = None
+        self.slider_scene = None
         self.asset = None
         self.material_cache = None
         self.switcher = None
@@ -262,6 +294,7 @@ class MeshViewer:
 
     def require_enabled(self):
         if not self.enabled():
+            self.release_body_device()
             self.clip.close()
             if self.switcher is not None:
                 self.switcher.frames.clear()
@@ -273,7 +306,19 @@ class MeshViewer:
                 self.renderer.release_assets()
             raise ValueError('The ZZMI mesh viewer is disabled.')
 
-    def mesh_and_texture(self, source, resources, maps, *, prepared=None):
+    def body_device(self):
+        if self.fit_device is None:
+            from fit_d3d11 import FitDevice
+            self.fit_device = FitDevice()
+        return self.fit_device
+
+    def release_body_device(self):
+        self.slider_scene = None
+        if self.fit_device is not None:
+            self.fit_device.close()
+            self.fit_device = None
+
+    def mesh_and_texture(self, source, resources, maps, *, prepared=None, overlays=None):
         root, mesh_file = self.asset_location(source)
         auto = maps.get('auto_maps', True)
         if type(auto) is not bool:
@@ -284,6 +329,10 @@ class MeshViewer:
         diffuse = paths.pop('texture', None)
         if diffuse is not None:
             paths['base_color'] = diffuse
+            if overlays is not None:
+                sources, mode = overlays
+                paths[f'layer_base{mode}'] = diffuse
+                paths.update({f'overlay{i}': item for i, item in enumerate(sources)})
             texture_root, local = self.asset_location(diffuse)
             base = Path(local.replace('\\', '/'))
             if auto and base.stem.lower().endswith('diffuse'):
@@ -350,8 +399,17 @@ class MeshViewer:
             image, version = loaded[path]
             pool = self.native_maps if isinstance(image, BPTCTexture) else self.decoded_maps
             pool.put(key, image, version)
-        return ({role: loaded[path][0] for role, path in paths.items()},
-                {path: version for path, (_, version) in loaded.items()})
+        material = {role: loaded[path][0] for role, path in paths.items()}
+        if paths.get('base_color') == '@stock/textures/4495303911ebe02e43dc.png':
+            # This atlas uses fractional alpha for the lens surfaces. Other
+            # materials can encode unrelated control masks in this channel.
+            material['base_color'].info['zzmi_lens'] = True
+        if layer_key := next((key for key in paths if key.startswith('layer_base')), None):
+            images = [material.pop(layer_key)]
+            while (key := f'overlay{len(images)-1}') in material:
+                images.append(material.pop(key))
+            material['base_color'] = LayeredDiffuse(tuple(images), int(layer_key.removeprefix('layer_base')))
+        return material, {path: version for path, (_, version) in loaded.items()}
 
     def asset_location(self, name):
         if name.startswith('@stock/'):
@@ -473,6 +531,11 @@ class MeshViewer:
             if not isinstance(report, dict) or not isinstance(report.get('models', {}), dict):
                 raise ValueError('The stock coverage report must contain a model map.')
             self.coverage = report.get('models', {}) if report.get('game_version') == self.game_version else {}
+            for key, note in self.restored_hair.items():
+                row = self.coverage.get(key)
+                if row and row.get('untextured_slots') == [['Hair', 0]]:
+                    row.update(untextured_slots=[], untextured_meshes=[], draws_with_diffuse=row.get('stock_draws'),
+                               notes=[note])
         return self.coverage.get(model)
 
     def selection_tool(self, name, args):
@@ -557,7 +620,7 @@ class MeshViewer:
         stock = profile['stock'] if include else []
         return parts + stock, len(stock)
 
-    def render_model(self, parts, camera, *, checkpoint=None, versions_out=None):
+    def render_model(self, parts, camera, *, checkpoint=None, versions_out=None, fit=None, layers=None):
         # Reuse the geometry already decoded to fit the shared camera, within a
         # fixed per-frame budget. Larger outfits fall back to streaming draws.
         remaining_mesh_bytes = 64 * 1024 * 1024
@@ -565,6 +628,26 @@ class MeshViewer:
             raise ValueError('Select between one and 256 outfit draws.')
         bounds, draws, axes = [], [], set()
         geometry_start = perf_counter_ns()
+        scene = self.slider_scene
+        if (fit is not None and scene is not None and scene.parts == parts and scene.layers == (layers or {})
+                and versions_out is not None and self.current(scene.versions)):
+            for path, version in scene.versions.items():
+                if versions_out.setdefault(path, version) != version:
+                    raise ValueError('An outfit asset changed while rendering.')
+
+            def adjusted():
+                for source, resources, mesh, material, cutoff in scene.draws:
+                    if checkpoint is not None:
+                        checkpoint()
+                    self.require_enabled()
+                    yield fit.apply(source, resources, mesh), material, cutoff
+
+            draw_start = perf_counter_ns()
+            pixels = self.renderer.render_parts(adjusted(), *scene.frame, material_set=scene, **camera)
+            return pixels, {**scene.info, 'rest_scene_hit': True,
+                            'frame_build_ms': {'geometry': round((draw_start - geometry_start) / 1e6, 3),
+                                               'fit_draw_readback_encode': round((perf_counter_ns()-draw_start)/1e6, 3)}}
+        self.slider_scene = scene = None
         triangles = 0
         # First read just geometry to frame the outfit. Stream the material sets through
         # the second pass so large 4K maps from every part never accumulate in memory.
@@ -592,9 +675,12 @@ class MeshViewer:
             raise ValueError('Specify a common up_axis for mixed source layouts in the same coordinate system.')
         geometry_ns = perf_counter_ns() - geometry_start
         preparation_ns = 0
+        if fit is not None and versions_out is not None and all(d[-1] is not None for d in draws):
+            scene = SliderScene(parts, layers)
+            scene.versions.update(versions_out)
 
         def loaded():
-            nonlocal preparation_ns
+            nonlocal preparation_ns, scene
             for source, resources, maps, versions, retained in draws:
                 prepare_start = perf_counter_ns()
                 if checkpoint is not None:
@@ -603,7 +689,20 @@ class MeshViewer:
                 if not assets_current(self.asset_location(source)[0], versions):
                     raise ValueError('An outfit mesh changed while rendering.')
                 prepared = (retained, versions) if retained is not None else None
-                mesh, material = self.mesh_and_texture(source, resources, maps, prepared=prepared)
+                overlays = (layers or {}).get(maps.get('texture'))
+                mesh, material = self.mesh_and_texture(source, resources, maps, prepared=prepared, overlays=overlays)
+                if getattr(self, 'menu_faces', False):
+                    from menu_faces import apply
+                    mesh = apply(source, mesh)
+                if scene is not None:
+                    if scene.append(source, resources, mesh, material, maps.get('alpha_cutoff', 0)):
+                        scene.versions.update(self.asset[3])
+                    else:
+                        scene = None
+                # Keep the neutral camera bounds so that changing a slider cannot
+                # disguise a detached face or shift the untouched stock geometry.
+                if fit is not None:
+                    mesh = fit.apply(source, resources, mesh)
                 if versions_out is not None:
                     for path, version in self.asset[3].items():
                         if versions_out.setdefault(path, version) != version:
@@ -613,13 +712,17 @@ class MeshViewer:
         low = tuple(min(b[0][i] for b in bounds) for i in range(3))
         high = tuple(max(b[1][i] for b in bounds) for i in range(3))
         render_start = perf_counter_ns()
-        pixels = self.renderer.render_parts(loaded(), low, high, axes.pop(), **camera)
+        frame = low, high, axes.pop()
+        pixels = self.renderer.render_parts(loaded(), *frame, **camera)
         render_ns = perf_counter_ns() - render_start - preparation_ns
-        return pixels, {'draws': len(draws), 'triangles': triangles,
-                        'bounds': [list(map(float, low)), list(map(float, high))],
-                        'frame_build_ms': {'geometry': round(geometry_ns / 1e6, 3),
-                                           'draw_asset_preparation': round(preparation_ns / 1e6, 3),
-                                           'render_readback_encode': round(render_ns / 1e6, 3)}}
+        info = {'draws': len(draws), 'triangles': triangles,
+                'bounds': [list(map(float, low)), list(map(float, high))]}
+        if scene is not None:
+            scene.frame, scene.info = frame, info
+            self.slider_scene = scene
+        return pixels, {**info, 'frame_build_ms': {'geometry': round(geometry_ns / 1e6, 3),
+                                                   'draw_asset_preparation': round(preparation_ns / 1e6, 3),
+                                                   'render_readback_encode': round(render_ns / 1e6, 3)}}
 
 
 def dispatch(viewer, request):

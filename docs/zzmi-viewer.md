@@ -79,6 +79,42 @@ When preparing a 3.4 library, `--playable-roster` adds the 65 base combat agents
 
 On Windows drivers with BPTC support, BC7 and floating-point BC6H DDS maps upload at their authored dimensions and mip levels. The GPU samples the BC6H material and light maps with their original signed or unsigned range. The decoded fallback limits large DDS previews to 4096 pixels on each side. The viewer uses its own lighting, camera, static pose and silhouette outline.
 
+### Inspect a body slider
+
+Select **Mod** in the desktop viewer. On supported outfits, choose a region in the **Body** row and move the slider. Release the mouse or an arrow key to render the new position. The viewer keeps other regions at their selected values and holds the camera at the original bounds. **Reset** restores all outfit defaults. The stock view always uses the prepared game meshes.
+
+The selection API and route files accept normalized numbers between 0 and 1. For example, use the following contents in a route file to inspect a single channel at its minimum, midpoint and maximum.
+
+~~~json
+[
+  {"step":"mod:Saint Yanagi v3.0","options":{"body|waist":0}},
+  {"step":"mod:Saint Yanagi v3.0","options":{"body|waist":0.5}},
+  {"step":"mod:Saint Yanagi v3.0","options":{"body|waist":1}}
+]
+~~~
+
+Use the control IDs returned by the profile. Continuous controls have a minimum and maximum. Numeric cycles carry a finite list of values. The regional and stock-floor shaders use 0.5 for the authored mod shape. The skeletal and grouped shape passes use their own defaults. The zero endpoint represents the installed shader and field data. Its similarity to a stock model depends on that data. The viewer reads the selected parameters without writing game settings.
+
+On Windows the viewer dispatches supported pre-skin shaders on an independent D3D11 device. It reads the position, normal and tangent output once per shared stream and keeps stock face geometry separate. The supported passes are SmoothRegionalFit, the standard Evelyn stock-floor buffers, Remielle's skeletal resize and the three grouped Ye shape targets. Changed shader source needs review before it can run. Shape fields, shader files and other resources participate in cache validation. Yanagi's supported hair, face and body diffuse passes use the selected layers in slot order, with the last nonzero-alpha texel winning. Select the glasses and veil combination with the clothes option.
+
+The route report includes vertex and displacement counts in the body_fit map. The image uses the viewer's OpenGL lighting and static pose. The preview does not reproduce game-side animation, cloth simulation, live shader timing, scene post-processing or all accessory effects. Separate attachments can appear at their bind-pose origins.
+
+The updated Saint Yanagi profile has separate arm and leg controls. For a black outfit with white stockings, choose outfit 2, stockings 1 and sleeves 3. The leg options are 0 (follow outfit), 1 (white) and 2 (dark). The arm cycle is 1 (follow outfit), 3 (white), 2 (dark) and 0 (off).
+
+### Optional local data and playback
+
+Run `tools/ZZMIViewer/Browse Models.cmd` with a Python environment in the viewer's `runtime` directory. To use an installed viewer runtime instead, set `XXMI_ROOT` to the absolute launcher installation directory, or put that path on one line in `xxmi-root.local.txt` next to the script. Command-line arguments take precedence over the default folders.
+
+The Animations window can use an existing catalog. In a source checkout, put `motion-local.json` next to the viewer scripts or in `!BUILD/ZZZ Viewer`. Use absolute paths for `catalog_path`, `clips_dir`, `game_dir`, `cache_dir`, `reader` and `dotnet`. Set `reader_sha256` and `dotnet_sha256` to the lowercase SHA-256 digests of those two local tools. Clip search reads the catalog. Opening an uncached clip uses the local archives and prepares the selected rig and curves.
+
+Generated files remain local. The build includes the following files only when present beside the scripts.
+
+- `rig_index.json` maps actors to source rigs. Optional alternates and variants refine that mapping. Prepared clip bundles remain usable without the index.
+- `motion_materials.tsv.gz` resolves unnamed material references. `motion_textures.tsv.gz` maps texture references, with an optional `index_dir` setting for the full stock index as a fallback.
+- `menu_faces.npz` supplies poses for matching stock faces. `outfit_rigs.npz` enables selected-outfit playback for supported rigs. Both are optional.
+
+The viewer evaluates local animation curves. It does not simulate all game physics, expressions, lighting or timing.
+
 ### Measure a route or compare reference frames
 
 Run the executable with `--step "stock:Robin" --step "mod:Trigger-Mecha v1.0" --step "stock:Robin" --report results.json --frames-dir frames`. Each step records elapsed time to complete PNG pixels, mesh and texture bytes uploaded, the draw count and a pixel digest. Repeated visits report whether the rendered pixels match. Use `--fresh` to bypass the completed-image cache. OS file caches and driver caches may remain warm.

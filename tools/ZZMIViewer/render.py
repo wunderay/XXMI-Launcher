@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 import ctypes
+from dataclasses import dataclass
 from io import BytesIO
 import math
 from pathlib import Path
@@ -15,6 +16,16 @@ BPTC_FORMATS = {
     98: 0x8E8C,  # GL_COMPRESSED_RGBA_BPTC_UNORM
     99: 0x8E8D,  # GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM
 }
+
+
+@dataclass(frozen=True)
+class LayeredDiffuse:
+    images: tuple
+    stocking_mode: int = 0
+
+    @property
+    def size(self):
+        return self.images[0].size
 
 
 def native_bptc_upload(context):
@@ -92,6 +103,7 @@ class Renderer:
         self.retained_samplers = {}
         self.streamed_textures = {}
         self.mesh = self.material = self.vao = None
+        self.layer_program = None
         self.samplers = {}
         self.upload_counts = dict(mesh_bytes=0, texture_bytes=0, textures=0,
                                   native_bc7_textures=0, native_bc6h_textures=0, reused_texture_storage=0)
@@ -144,10 +156,252 @@ class Renderer:
                 continue
             # One slot always has the same color space. Refill matching RGBA8
             # storage when changing images without allocating another mip chain.
-            if (next_image is None or isinstance(image, BPTCTexture) or isinstance(next_image, BPTCTexture)
+            if (next_image is None or isinstance(image, (BPTCTexture, LayeredDiffuse))
+                    or isinstance(next_image, (BPTCTexture, LayeredDiffuse))
                     or image.size != next_image.size):
                 texture.release()
                 del self.streamed_textures[slot]
+
+    def _compose_layers(self, resources, diffuse):
+        """Mirror Texture2D.Load(x,y) with an alpha>0 overwrite, not alpha blending.
+
+        A smaller overlay starts at texel (0,0). Clipping its viewport matches
+        the zero returned by out-of-bounds D3D11 loads.
+        """
+        ctx = self.context
+        if self.layer_program is None:
+            self.layer_program = ctx.program(vertex_shader="""#version 330
+                void main() {
+                    vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+                    gl_Position = vec4(p, 0, 1);
+                }""", fragment_shader="""#version 330
+                uniform sampler2D layer;
+                uniform int stocking_mode;
+                out vec4 color;
+                // Yanagi's fabric finish, evaluated only during the authored layer composite.
+                // Coordinates use the mod's 8192 x 4096 UV layout. No extra texture reads.
+                float sheen(float d, float w)
+                {
+                    return 1.0 - smoothstep(0.0, w, abs(d));
+                }
+
+                vec3 silkTop(vec3 c, vec2 p)
+                {
+                    float side = abs(p.x - 1024.0);
+                    if (side < 93.0 || side > 561.0 || p.y < 248.0 || p.y > 604.0) return c;
+                    // Per-panel bias drape. The embroidery and metallic clasp keep their source values.
+                    float u = (side-98.0)/457.0;
+                    float v = (p.y-254.0)/345.0;
+                    float guard = smoothstep(0.44,0.65,c.b)*(1.0-smoothstep(0.105,0.168,abs(c.r-c.b)));
+                    guard *= smoothstep(0.0,0.045,min(min(u,1.0-u),min(v,1.0-v)));
+                    float d = v - 0.48 + 0.27*u - 0.115*u*(1.0-u);
+                    float ridge = sheen(d,0.165)*0.087 + sheen(d,0.042)*0.036;
+                    float shadow = 0.085*sheen(d-0.24,0.28) + 0.042*sheen(u-0.02,0.16);
+                    float rim = sheen(d-0.445,0.042)*0.057;
+                    return c + guard * ((ridge+rim)*vec3(0.82,0.94,1.0)-shadow*vec3(1.0,0.94,0.74));
+                }
+
+                vec3 silkSleeve(vec3 c, vec2 p)
+                {
+                    // Sleeve overlays only. Exclude the two cuff bands.
+                    if (p.y < 2104.0 || p.y > 2483.0 || !((p.x > 42.0 && p.x < 610.0) || (p.x > 1486.0 && p.x < 1920.0))) return c;
+                    float u = (p.x < 1024.0 ? p.x-44.0 : 2004.0-p.x)/557.0;
+                    float v = (p.y-2104.0)/379.0;
+                    if (!(c.g > 0.50 && abs(c.r-c.b)<0.105) && !(c.g < 0.13 && c.r > c.b && c.b > c.g)) return c;
+                    float light = smoothstep(0.25,0.48,c.g);
+                    float d = v - 0.375 - 0.092*u + 0.053*u*u;
+                    float roll = sheen(d,0.23) + 0.85*sheen(d,0.052) - 0.77*sheen(d-0.19,0.18);
+                    float threadLine = sheen(d+0.069,0.012);
+                    float fleck = 1.0 - 4.0*abs(fract(p.x*0.09375 + p.y*0.25)-0.5);
+                    float gain = (0.019+0.021*light)*roll + (0.008+0.018*light)*threadLine + (0.0012+0.004*light)*fleck;
+                    float fade = p.x < 1024.0 ? min(p.x-42.0,610.0-p.x) : min(p.x-1486.0,1920.0-p.x);
+                    return c + vec3(0.91,0.97,1.0)*gain*smoothstep(0.0,23.0,fade);
+                }
+
+                vec3 satinPanel(vec3 c, vec2 uv, bool drape, bool dark)
+                {
+                    float x = uv.x, y = uv.y;
+                    bool front = x >= 1658.0 && x <= 2035.0 && y >= 368.0 && y <= 884.0;
+                    bool back = x >= 2106.0 && x <= 2652.0 && y >= 442.0 && y <= 970.0;
+                    bool veil = drape && x > 5382.0 && x < 5866.0 && y > 1102.0 && y < 2011.0;
+                    bool cloth = drape ? (veil || (x > 2814.0 && x < 3586.0 && y > 2052.0 && y < 3290.0)) : (front || back);
+                    bool clasp = !drape && front && ((x >= 1762.0 && x <= 1904.0 && y <= 429.0) ||
+                                                    (x >= 1982.0 && y >= 664.0));
+                    if (clasp && !dark) return c;
+                    bool trim = !drape && dark && x < 2048.0 && (y < 1052.0 ||
+                                (y > 1500.0 && y < 2000.0 && (x < 50.0 || x > 1928.0)) ||
+                                (x > 576.0 && x < 668.0 && y > 2583.0 && y < 2926.0));
+                    if (!cloth && !trim) return c;
+                    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+                    float tint = max(c.r,max(c.g,c.b)) - min(c.r,min(c.g,c.b));
+                    // Neutral blacks and the original cool blue-grey palette are distinct.
+                    float weight = dark ? (1.0-smoothstep(0.045,0.112,l))*(1.0-smoothstep(0.002,0.018,tint)) :
+                        smoothstep(0.004,0.015,c.b-c.r)*(1.0-smoothstep(0.10,0.17,l));
+                    if (weight <= 0.0) return c;
+                    float low = 0.012 + 0.016*smoothstep(0.0,0.0085,l);
+                    float detail = 0.025*smoothstep(0.008,0.035,l)+0.034*smoothstep(0.025,0.097,l);
+                    float base = dark ? max(l,low+detail) : l;
+                    if (!cloth || clasp) {
+                        // Keep the existing trim calibration outside the textile islands.
+                        float tx = front ? (x-1661.0)/370.0 : (x-2112.0)/534.0;
+                        float ty = front ? (y-373.0)/506.0 : (y-448.0)/516.0;
+                        float t = abs(tx - 0.39 - 0.33*ty + 0.31*(ty-0.54)*(ty-0.54));
+                        float oldBase = 0.012+0.017*smoothstep(0.0,0.0085,l);
+                        float oldDetail = 0.024*smoothstep(0.008,0.035,l)+0.034*smoothstep(0.025,0.097,l);
+                        float oldGloss = (0.006*(1.0-smoothstep(0.02,0.30,t))+0.015*(1.0-smoothstep(0.004,0.075,t)))*(0.54+0.46*smoothstep(0.0,0.018,l));
+                        return c + weight*(max(l,oldBase+oldDetail+oldGloss)-l)*vec3(1.006,1.0,0.997);
+                    }
+                    float u = drape ? (x-3078.0)/244.0 : (front ? (x-1661.0)/370.0 : (x-2112.0)/534.0);
+                    float v = drape ? (y-2060.0)/1148.0 : (front ? (y-373.0)/506.0 : (y-448.0)/516.0);
+                    if (drape && x >= 3328.0) u = (3562.0-x)/228.0;
+                    if (veil) { u = (x-5388.0)/472.0; v = (y-1108.0)/897.0; }
+                    // Long satin reflections on the drape. A softer cross-fold on the skirt.
+                    float bend = (v-0.51)*(v-0.51);
+                    float d = u - 0.34 - 0.35*v + 0.46*bend;
+                    float broad = sheen(d,0.35);
+                    float crest = sheen(d+0.035,0.071);
+                    float second = sheen(d-0.249,0.039);
+                    float valley = sheen(d-0.132,0.105);
+                    float fold = sheen(v-0.54 + 0.65*(u-0.47)*(u-0.47),0.048);
+                    float response = smoothstep(0.0006,0.024,l);
+                    float gloss = (0.010*broad+0.020*crest+0.007*second-0.008*valley) * (0.48+0.52*response);
+                    if (!drape) gloss = gloss*0.74 + 0.008*fold;
+                    // Tonal dobby weave and a small woven diamond border above the veil's white hem.
+                    float bias = 1.0 - 4.0*abs(fract(x*0.125+y*0.21875)-0.5);
+                    float pattern = 0.0;
+                    if (veil) {
+                        float a = abs(fract(6.0*u)-0.5)*2.0;
+                        float b = abs(v-0.773)*17.0;
+                        float diamond = a + b;
+                        pattern = 0.013*sheen(diamond-0.99,0.17)+0.008*sheen(diamond-0.47,0.13);
+                        pattern += 0.014*sheen(b-1.15,0.066) + 0.007*sheen(b-1.32,0.038);
+                        gloss *= 0.8;
+                    }
+                    float gain = (dark ? 1.0 : 1.45)*(gloss+pattern+0.0015*bias);
+                    return c + weight*((base-l)*vec3(1.006,1.0,0.997) + gain*vec3(0.94,0.99,1.075));
+                }
+
+                // Neutral black cloth. The suit reference has 8-bit diffuse midtones of
+                // 46-51, edge highlights of 68-83, and nearly equal RGB channels.
+                // The original texture is sampled in linear light. Only low-chroma
+                // fabric on the black overlay is remapped. Preserve seams and accents.
+                vec3 suitBlack(vec3 c, vec2 uv, bool drape)
+                {
+                    float x = uv.x, y = uv.y;
+                    bool front = x >= 1658.0 && x <= 2035.0 && y >= 368.0 && y <= 884.0;
+                    bool back = x >= 2106.0 && x <= 2652.0 && y >= 442.0 && y <= 970.0;
+                    bool trim = x < 2048.0 && (y < 1052.0 || (y > 1500.0 && y < 2000.0 && (x < 50.0 || x > 1928.0)) ||
+                                (x > 576.0 && x < 668.0 && y > 2583.0 && y < 2926.0));
+                    bool veil = drape && x > 5382.0 && x < 5866.0 && y > 1102.0 && y < 2011.0;
+                    bool cloth = drape ? (veil || (x > 2814.0 && x < 3586.0 && y > 2052.0 && y < 3290.0)) : (front || back || trim);
+                    if (!cloth) return c;
+                    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+                    float tint = max(c.r,max(c.g,c.b)) - min(c.r,min(c.g,c.b));
+                    float weight = (1.0-smoothstep(0.045,0.112,l)) * (1.0-smoothstep(0.002,0.018,tint));
+                    // Follow the weave direction along the two skirt islands and the trailing fabric.
+                    float u = drape ? (x-3076.0)/252.0 : (front ? (x-1661.0)/370.0 : (x-2112.0)/534.0);
+                    float v = drape ? (y-2060.0)/1148.0 : (front ? (y-373.0)/506.0 : (y-448.0)/516.0);
+                    if (drape && x >= 3328.0) u = (3562.0-x)/228.0;
+                    if (veil) { u = (x-5388.0)/472.0; v = (y-1108.0)/897.0; }
+                    float fold = abs(u - 0.39 - 0.33*v + 0.31*(v-0.54)*(v-0.54));
+                    float shoulder = 1.0 - smoothstep(0.02,0.30,fold);
+                    float edge = 1.0 - smoothstep(0.004,0.075,fold);
+                    float base = 0.012 + 0.017*smoothstep(0.0,0.0085,l);
+                    float detail = 0.024*smoothstep(0.008,0.035,l) + 0.034*smoothstep(0.025,0.097,l);
+                    float gloss = (0.006*shoulder + 0.015*edge)*(0.54+0.46*smoothstep(0.0,0.018,l));
+                    float value = max(l,base+detail+gloss);
+                    return c + weight * (value-l) * vec3(1.006,1.0,0.997);
+                }
+
+                // The black palette clips several baked cloth shadows to zero.
+                // Remap the neutral folds in linear light with a subtle cool silk reflection.
+                vec3 graphite(vec3 c, vec2 uv, bool drape)
+                {
+                    float x = uv.x, y = uv.y;
+                    bool front = x >= 1658.0 && x <= 2035.0 && y >= 368.0 && y <= 884.0;
+                    bool back = x >= 2106.0 && x <= 2652.0 && y >= 442.0 && y <= 970.0;
+                    bool trim = x < 2048.0 && (y < 1052.0 || (y > 1500.0 && y < 2000.0 && (x < 50.0 || x > 1928.0)) ||
+                                (x > 576.0 && x < 668.0 && y > 2583.0 && y < 2926.0));
+                    bool veil = drape && x > 5382.0 && x < 5866.0 && y > 1102.0 && y < 2011.0;
+                    bool cloth = drape ? (veil || (x > 2814.0 && x < 3586.0 && y > 2052.0 && y < 3290.0)) : (front || back || trim);
+                    if (!cloth) return c;
+                    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+                    float tint = max(c.r,max(c.g,c.b)) - min(c.r,min(c.g,c.b));
+                    float weight = (1.0-smoothstep(0.045,0.112,l)) * (1.0-smoothstep(0.002,0.018,tint));
+                    // Shape the broad satin band along the two skirt islands and the trailing fabric.
+                    float u = drape ? (x-3076.0)/252.0 : (front ? (x-1661.0)/370.0 : (x-2112.0)/534.0);
+                    float v = drape ? (y-2060.0)/1148.0 : (front ? (y-373.0)/506.0 : (y-448.0)/516.0);
+                    if (drape && x >= 3328.0) u = (3562.0-x)/228.0;
+                    if (veil) { u = (x-5388.0)/472.0; v = (y-1108.0)/897.0; }
+                    float crossFold = abs(u - 0.39 - 0.33*v + 0.31*(v-0.54)*(v-0.54));
+                    float band = 1.0-smoothstep(0.025,0.26,crossFold);
+                    float roll = smoothstep(0.001,0.018,l);
+                    float shine = smoothstep(0.010,0.043,l);
+                    float gain = (0.0072 + 0.0050*roll + 0.0060*shine + band*(0.0025+0.0070*roll));
+                    return c + weight * gain * vec3(0.87,0.95,1.25);
+                }
+                void main() {
+                    ivec2 p = ivec2(gl_FragCoord.xy);
+                    bool stocking = p.x < 2048 && p.y >= 3001 && p.y < 4058;
+                    int mode = stocking_mode & 3;
+                    if ((mode == 1 && stocking) || (mode == 2 && !stocking)) discard;
+                    vec4 value = texelFetch(layer, p, 0);
+                    if (value.a <= 0.0) discard;
+                    if ((stocking_mode & 16) != 0 && value.a >= 1.0)
+                        value.rgb = satinPanel(silkTop(value.rgb, vec2(p)), vec2(p), false, false);
+                    if ((stocking_mode & 32) != 0 && value.a >= 1.0)
+                        value.rgb = satinPanel(value.rgb, vec2(p), true, false);
+                    if ((stocking_mode & 64) != 0 && value.a >= 1.0)
+                        value.rgb = silkSleeve(value.rgb, vec2(p));
+                    if ((stocking_mode & 128) != 0 && (mode == 3 ? value.a >= 1.0 : !stocking))
+                        value.rgb = satinPanel(value.rgb, vec2(p), mode == 3, true);
+                    else if ((stocking_mode & 128) == 0 && (stocking_mode & 4) != 0 && (mode == 3 || !stocking))
+                        value.rgb = (stocking_mode & 8) != 0 ? suitBlack(value.rgb, vec2(p), mode == 3) : graphite(value.rgb, vec2(p), mode == 3);
+                    color = value;
+                }""")
+        target = ctx.texture(diffuse.size, 4)
+        resources.callback(target.release)
+        previous, viewport = ctx.fbo, ctx.viewport
+        try:
+            with ExitStack() as stack:
+                fb = ctx.framebuffer(color_attachments=[target])
+                stack.callback(fb.release)
+                vao = ctx.vertex_array(self.layer_program, [])
+                stack.callback(vao.release)
+                fb.use()
+                fb.clear(1, 1, 1, 1)
+                ctx.disable(self.gl.DEPTH_TEST)
+                for index, image in enumerate(diffuse.images):
+                    with ExitStack() as temporary:
+                        mode = diffuse.stocking_mode
+                        flags = mode & 48 if index == 0 else 0
+                        if index and index == mode >> 6:
+                            flags |= 64
+                        if index == len(diffuse.images) - 1:
+                            flags |= mode & 15
+                            if mode & 48 and mode & 4:
+                                flags |= 128
+                        self.layer_program['stocking_mode'].value = flags
+                        ctx.viewport = (0, 0, *map(min, diffuse.size, image.size))
+                        if isinstance(image, BPTCTexture):
+                            layer = ctx.texture((1, 1), 4)
+                            temporary.callback(layer.release)
+                            self.bc7_upload(layer, image)
+                            self.upload_counts['native_bc7_textures'] += 1
+                            self.upload_counts['texture_bytes'] += sum(level[3] for level in image.levels)
+                        else:
+                            layer = ctx.texture(image.size, 4, image.tobytes(), internal_format=0x8C43)
+                            temporary.callback(layer.release)
+                            self.upload_counts['texture_bytes'] += image.width * image.height * 4
+                        self.upload_counts['textures'] += 1
+                        layer.use(0)
+                        vao.render(self.gl.TRIANGLES, vertices=3)
+                target.filter = self.gl.LINEAR, self.gl.LINEAR
+        finally:
+            previous.use()
+            ctx.viewport = viewport
+            ctx.enable(self.gl.DEPTH_TEST)
+        return target
 
     def _upload_material(self, material):
         if self.retained_material_set is not None and id(material) in self.retained_samplers:
@@ -183,6 +437,12 @@ class Renderer:
                     samplers[slot] = tex
                     continue
                 # Decode diffuse sRGB in hardware before filtering. Packed masks stay linear.
+                if isinstance(image, LayeredDiffuse):
+                    tex = self._compose_layers(resources, image)
+                    samplers[slot] = tex
+                    if streaming:
+                        created[slot] = image, tex
+                    continue
                 if isinstance(image, BPTCTexture):
                     # Allocate a name through ModernGL, then specify every authored level.
                     tex = self.context.texture((1, 1), 4)
@@ -266,7 +526,18 @@ class Renderer:
                 self.context.enable_only(self.gl.DEPTH_TEST)
                 for name, value in constants.items():
                     self.program[name].value = value
-                for mesh, material, cutoff in parts:
+                def ordered():
+                    # Keep streaming opaque draws. Delay the glass until
+                    # after the eyes and face have populated the depth buffer.
+                    lenses = []
+                    for item in parts:
+                        if getattr((item[1] or {}).get('base_color'), 'info', {}).get('zzmi_lens'):
+                            lenses.append((*item, True))
+                        else:
+                            yield (*item, False)
+                    yield from lenses
+
+                for mesh, material, cutoff, lens in ordered():
                     if not angle(cutoff, 0, 1):
                         raise ValueError('Alpha cutoff must be between zero and one.')
                     self._upload(mesh, material)
@@ -275,6 +546,11 @@ class Renderer:
                     for slot, name in enumerate(('textured', 'has_normal_map', 'has_light_map', 'has_material_map')):
                         self.program[name].value = slot in self.samplers
                     self.program['alpha_cutoff'].value = cutoff
+                    self.program['lens'].value = lens
+                    if lens:
+                        self.context.enable(self.gl.BLEND)
+                        self.context.blend_func = (self.gl.SRC_ALPHA, self.gl.ONE_MINUS_SRC_ALPHA,
+                                                   self.gl.ONE, self.gl.ONE_MINUS_SRC_ALPHA)
                     self.vao.render(self.gl.TRIANGLES)
                 pixels = target.read(components=4, alignment=1)
         except self.gl.Error as error:

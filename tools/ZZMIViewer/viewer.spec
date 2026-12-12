@@ -6,6 +6,10 @@ from PyInstaller.utils.hooks import collect_all
 root = Path(SPECPATH)
 data, binaries, hidden = collect_all('glcontext')
 data.extend((str(root / filename), '.') for filename in ('character.vert', 'character.frag', 'replay_rdc.py'))
+# Local previews may have additional generated tables beside the viewer.
+optional_data = ('menu_faces.npz', 'motion_materials.tsv.gz', 'motion_textures.tsv.gz',
+                 'outfit_rigs.npz', 'rig_alternates.json', 'rig_index.json', 'rig_variants.json')
+data.extend((str(root / name), '.') for name in optional_data if (root / name).is_file())
 entries = ('viewer_app', 'server', 'replay_rdc')
 analysis = Analysis(
     [str(root / (entry + '.py')) for entry in entries],

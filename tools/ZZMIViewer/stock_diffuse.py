@@ -1,5 +1,7 @@
 """Archive-backed fallback materials for neutral stock draws without diffuse maps."""
 import re
+from hashlib import sha256
+from pathlib import Path
 
 
 HAIR_MESHES = {
@@ -8,10 +10,58 @@ HAIR_MESHES = {
 }
 
 
+def restore_prepared_hair(viewer):
+    """Recover missing bindings in the 3.4 cache without rewriting library.json."""
+    from geometry import MAX_BUFFER_BYTES, read_asset
+    if viewer.game_version != '3.4.0':
+        return {}
+    notes = {}
+
+    def find(model, slot, count):
+        entry = viewer.models.get(model, {})
+        return next((part for pair, part in zip(entry.get('part_slots', ()), entry.get('parts', ()))
+                     if pair == [slot, 0] and part.get('index_count') == count), None)
+
+    def bind(model, hair, donor, note):
+        if donor and donor.get('texture', '').startswith('@stock/'):
+            hair['texture'] = donor['texture']
+            notes[model] = note
+            for profile in viewer.profiles.values():
+                if profile.get('model') == model:
+                    for part in profile.get('stock', ()):
+                        if part.get('source') == hair.get('source'):
+                            part.setdefault('texture', hair['texture'])
+
+    hair = find('BelleSummer', 'Hair', 13377)
+    if hair and 'texture' not in hair and hair.get('source', '').startswith('@stock/'):
+        # The swimsuit's actual hair differs. Only use Belle's base material
+        # for a verified, byte-identical copy of the base vertex and index data.
+        base = Path(hair['source'].removeprefix('@stock/'))
+        hashes = {'.vb': '3c5751d45a4e5ea3ff693c25d4ec36c2f128fded89ae5307261479aeaecc6cb5',
+                  '.ib': 'fc01a2775a12d17ad925f118d3e3d549dc09ba65438954bbe4189a185915a70a'}
+        try:
+            if all(sha256(read_asset(viewer.stock_dir, base.with_suffix(ext).as_posix(), {ext},
+                                     MAX_BUFFER_BYTES)).hexdigest() == digest for ext, digest in hashes.items()):
+                bind('BelleSummer', hair, find('Belle', 'Hair', 13377),
+                     'The prepared mesh matches base Belle hair byte for byte and uses its atlas.')
+        except (OSError, ValueError):
+            pass
+    hair = find('JuFufu', 'Hair', 27555)
+    if hair and 'texture' not in hair:
+        slots = viewer.models['JuFufu'].get('slots', {})
+        a, b = (slots.get(k, {}).get('texture_hashes') for k in ('a4fd9113', 'f8ab3141'))
+        if a and a == b:
+            bind('JuFufu', hair, find('JuFufu', 'Body', 3822),
+                 'Hair and tail have matching component hashes. UV inspection supports the second body atlas.')
+    return notes
+
+
 def diffuse_fallback(actor, variant, mesh, counts):
     """Return a material name and the evidence for applying it to this mesh."""
     part = mesh.casefold().split('_model_')[-1].removeprefix(actor.casefold() + '_')
     key = actor.casefold()
+    if key == 'jufufu' and part == 'hair' and not variant and counts == [27555]:
+        return 'mat_jufufu_body_2', 'Hair and tail share atlas db3bdffa. UV inspection matches Body Map2.'
     if part in HAIR_MESHES.get(key, ()):
         # Trails of Ink reuses the very same 21,816/4,476-index hair mesh and
         # both component-table diffuse hashes as base Yi Xuan.

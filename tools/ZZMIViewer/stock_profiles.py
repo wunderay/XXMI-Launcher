@@ -151,7 +151,8 @@ def commands(ini, name, state, stack=()):
                 yield v,state.copy()
             elif k.startswith('$') and '\\' not in k:
                 state['vars'][k]=safe_scalar(v,state['vars'])
-            elif k in ('ib','vb0','vb1','handling','this','ps-t3','ps-t4','ps-t5','ps-t6') or k.startswith('resource\\zzmi\\'):
+            elif (k in ('ib','vb0','vb1','handling','this','ps-t3','ps-t4','ps-t5','ps-t6','x89')
+                  or k.startswith('resource\\zzmi\\') or re.fullmatch('cs-t4[0-7]', k)):
                 state[k]=v.removeprefix('ref ').strip()
 
 def qualified_texture(name, shared_textures, dependencies):
@@ -184,6 +185,18 @@ def mod_draws(root, path, ini, slots, diagnostics=None, *, shared_textures=None,
                 if candidate.is_relative_to(root) and candidate.is_file():
                     files[k]=candidate
     vrs=initial_variables(ini,variables)
+    # Evelyn swaps the entire pre-skin vertex stream in her blend override.
+    # Resolve the same branch as the runtime before resolving individual draws.
+    joined = 'commandlistevlayerunderbody' in ini and 'textureoverride0evelyn3333blend' in ini
+    active_position = None
+    if joined and any(vrs.get('$ev_draw_' + key) for key in ('top','boots','waist','stocking','gloves')):
+        vrs['$ev_fit_layout'] = (int(bool(vrs.get('$ev_draw_top'))) + 2*int(bool(vrs.get('$ev_draw_boots')))
+                                 + 4*int(bool(vrs.get('$ev_draw_stocking') and vrs.get('$ev_draw_waist'))))
+        choice = {'vars':vrs.copy()}
+        list(commands(ini, 'textureoverride0evelyn3333blend', choice))
+        active_position = choice.get('vb0')
+        if active_position not in files:
+            raise ValueError('The selected fitted outfit has no source vertex stream.')
     positions=[k for k,p in files.items() if value(ini[k],'stride')=='40' and 'position' in p.stem.casefold()
                and not k.startswith('resourceafresize')]
     texcoords=[k for k,p in files.items() if 'texcoord' in p.stem.casefold()]
@@ -248,6 +261,12 @@ def mod_draws(root, path, ini, slots, diagnostics=None, *, shared_textures=None,
                 continue
             pos=resolve(slot,ib,positions,'position_vb')
             uv=resolve(slot,ib,texcoords,'texcoord_vb')
+            if active_position and name in ('textureoverride0evelyn3333a','textureoverride0evelyn3333b'):
+                pos = active_position
+                uv = st.get('vb1', 'resource0evelyn3333texcoord')
+            if active_position and name == 'textureoverride0evelyn4444a':
+                pos = 'resource0evelyn4444position'
+                uv = st.get('vb1', 'resource0evelyn4444texcoord')
             if not pos:
                 issue('review','unresolved_position_binding',name,'No matching position buffer for '+ib+'.')
                 continue
@@ -290,4 +309,3 @@ def mod_draws(root, path, ini, slots, diagnostics=None, *, shared_textures=None,
             if identity not in seen:
                 seen.add(identity);draws.append((slot_key,part))
     return draws,replaced
-
