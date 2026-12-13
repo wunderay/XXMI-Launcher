@@ -1,4 +1,5 @@
 import hashlib
+from importlib.util import find_spec
 import json
 from pathlib import Path
 import sys
@@ -7,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 
+@unittest.skipUnless(find_spec('numpy'), 'NumPy is required to prepare clips.')
 class PrepareClipTests(unittest.TestCase):
     def setUp(self):
         package = Path(__file__).resolve().parents[1] / 'tools' / 'ZZMIViewer'
