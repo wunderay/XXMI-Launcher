@@ -5,7 +5,7 @@
 - Keep the project work and validation status in `agents/STATUS.md`.
 
 - The launcher is Windows-only; the GUI cannot run on Linux.
-- Fast check (Linux, needs `pip install cryptography psutil pillow==13.0.0`):
+- Fast check (Linux, needs the `cryptography`, `psutil` and `pillow` pins from `requirements.txt`):
   `PYTHONPATH=src/xxmi_launcher python3 -m unittest discover -s tests -q`
   Expect OK with about 31 skips (Windows-only, plus tests needing packages not installed). Without `PYTHONPATH`, 3 modules fail with `No module named core`.
 - CI runs the same command in `.github/workflows/linux-tests.yml` (PRs and main).
