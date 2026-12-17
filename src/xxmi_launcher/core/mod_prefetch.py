@@ -240,14 +240,19 @@ def prefetch_files(paths, budget: int, stop: threading.Event | None = None) -> P
             # Budget used up: stop here (later files in load order matter least) and end collection
             stats.skipped_files += 1
             break
+        read = 0
         try:
             with open(path, 'rb', buffering=0) as file:
-                while file.readinto(view):
+                while chunk := file.readinto(view):
+                    read += chunk
                     if stop is not None and stop.is_set():
                         break
         except OSError:
             stats.skipped_files += 1
             continue
+        if read < size and _stopped(stop):
+            # Stopped part-way through this file: it was not read, so it is not counted
+            break
         stats.files += 1
         stats.bytes += size
     else:

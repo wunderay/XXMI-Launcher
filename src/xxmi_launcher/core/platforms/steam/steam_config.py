@@ -103,11 +103,15 @@ class SteamConfig:
                 f"Invalid LaunchOptions value for app {app_id!r}."
             )
 
+        # Reuse the existing key's capitalization: a second, differently cased key would
+        # leave the old value in place for case-insensitive readers
+        key = self._find_key(app, self.LAUNCH_OPTIONS_KEY) or self.LAUNCH_OPTIONS_KEY
+
         if options is None:
             # app.pop(self.LAUNCH_OPTIONS_KEY, None)
-            app[self.LAUNCH_OPTIONS_KEY] = ""
+            app[key] = ""
         else:
-            app[self.LAUNCH_OPTIONS_KEY] = options
+            app[key] = options
 
         self.vdf_file.save(data)
 

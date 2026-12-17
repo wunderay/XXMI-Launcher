@@ -171,7 +171,7 @@ class ModelImporterCommandFileHandler:
         for (name, value, flag_modified, comments, inline_comment) in section.options:
             command_handler = supported_commands.get(name, None)
             if command_handler is None:
-                raise ValueError(L('error_model_importer_unknown_command', 'Unknown command {name}!'))
+                raise ValueError(L('error_model_importer_unknown_command', 'Unknown command {name}!').format(name=name))
             try:
                 command_handler(value)
             except Exception as e:
