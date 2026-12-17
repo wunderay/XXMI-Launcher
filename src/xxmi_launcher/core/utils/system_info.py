@@ -13,7 +13,8 @@ def log_system_info():
         process = SystemInfoProcess()
         process.start()
         process.join()
-        logging.info(f'System: {process.data.raw.decode('utf-8')[:process.data.raw.find(b'\0')]}')
+        # Cut at the first NUL in bytes, then decode (a byte index does not apply to decoded text)
+        logging.info(f'System: {process.data.raw.split(b'\0', 1)[0].decode('utf-8', 'replace')}')
     except Exception as e:
         logging.exception(e)
 
@@ -22,6 +23,11 @@ class SystemInfoProcess(Process):
     def __init__(self):
         Process.__init__(self)
         self.data = Array('c', b'\0' * 512)
+
+    def store(self, text: str):
+        # The shared buffer has a fixed size: keep a NUL terminator and never split a UTF-8 character
+        data = text.encode('utf-8')[:len(self.data) - 1].decode('utf-8', 'ignore').encode('utf-8')
+        self.data.raw = data + b'\0'
 
     def run(self):
         result = {}
@@ -37,7 +43,7 @@ class SystemInfoProcess(Process):
         except Exception as e:
             import traceback
             error = f'WMI initialization failed on {result['Platform']} platform: {e}\n\n{traceback.format_exc()}'
-            self.data.raw = error.encode('utf-8')
+            self.store(error)
             return
 
         try:
@@ -75,4 +81,4 @@ class SystemInfoProcess(Process):
         except Exception:
             result['MB'] = 'Unknown'
 
-        self.data.raw = str(result).encode('utf-8')
+        self.store(str(result))
