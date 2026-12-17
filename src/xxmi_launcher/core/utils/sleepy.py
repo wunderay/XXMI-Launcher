@@ -387,19 +387,16 @@ class Sleepy:
         # Emulate header write
         writer.emulate_sleepy_binary_formatter_header_write()
 
-        # Do the do
-        content_len = len(content)
-        buffer_len = content_len * 2
+        # Convert string to bytes (UTF-8 encoding); lengths count bytes, not characters,
+        # or non-ASCII content loses its tail
+        content_bytes = bytearray(content.encode('utf-8'))
+        content_len = len(content_bytes)
 
-        # Alloc temporary buffers
-        content_bytes = bytearray(buffer_len)
-        encoded_bytes = bytearray(buffer_len)
+        # Alloc temporary buffer (every content byte encodes to at most two bytes)
+        encoded_bytes = bytearray(content_len * 2)
 
         # Create evil
         evil, evils_count = self.create_evil(magic)
-
-        # Convert string to bytes (UTF-8 encoding)
-        content_bytes[:content_len] = content.encode('utf-8')
 
         # Do the do (pt. 2)
         h = self.internal_write(magic, content_len, content_bytes, encoded_bytes, evil)
