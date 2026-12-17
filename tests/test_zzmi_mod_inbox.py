@@ -186,6 +186,39 @@ class ZZMIInboxTests(unittest.TestCase):
         self.assertEqual(json.loads(request.read_bytes())['status'], 'resolved')
         self.assertEqual(generated.read_bytes(), previous)
 
+    def test_incomplete_repair_journal_is_skipped_without_stopping_other_mods(self):
+        import hashlib
+        import json
+
+        from core.zzmi_lod import LOD_MAP_NAME, LOD_SIDECAR_NAME
+        from core.zzmi_mod_inbox import RECEIPT, sync_installed_lods
+
+        source = b'namespace = Demo\n[TextureOverrideBody]\nhash = 12345678\nrun = CommandListBody\n'
+        mapping = {'schema': 1, 'source_ini': 'mod.ini', 'game_version': '1.2.3.4',
+                   'source_sha256': hashlib.sha256(source).hexdigest(),
+                   'aliases': [{'lod': 1, 'section': 'TextureOverrideBody', 'target': {'hash': 'aabbccdd'}}]}
+        self.archive('skin.zip', {'mod.ini': source, LOD_MAP_NAME: json.dumps(mapping)})
+        for _ in range(2):
+            self.watcher.poll(lambda: True, lambda: '1.2.3.4')
+        mod = self.mods / 'skin'
+        self.assertTrue((mod / LOD_SIDECAR_NAME).is_file())
+        receipt = json.loads((mod / RECEIPT).read_text())
+        # A journal entry that matches the sidecar but lacks the other recorded fields
+        receipt['lod_pending'] = {'sidecar': receipt['lod_sidecar']}
+        (mod / RECEIPT).write_text(json.dumps(receipt))
+        later = self.mods / 'zskin'
+        later.mkdir()
+        (later / RECEIPT).write_text(json.dumps(
+            {'lod_mapping': LOD_MAP_NAME, 'lod_sidecar': {'path': LOD_SIDECAR_NAME, 'sha256': 'a' * 64}}))
+
+        with self.assertLogs('core.zzmi_mod_inbox', 'WARNING') as logs:
+            sync_installed_lods(self.mods.parent, lambda: '1.2.3.4')
+
+        self.assertTrue(any('skin' in line and 'LOD' in line for line in logs.output))
+        self.assertEqual(json.loads((mod / RECEIPT).read_text()), receipt)
+        request, = (self.mods.parent / '.xxmi-lod-repairs').glob('*.json')
+        self.assertEqual(json.loads(request.read_bytes())['mod'], 'zskin')
+
     def test_missing_managed_sidecar_and_mapping_are_reported(self):
         import json
 

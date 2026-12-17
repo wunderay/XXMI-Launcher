@@ -234,10 +234,15 @@ def _finish_lod_repair(mod, receipt, directory):
 
     pending = receipt['lod_pending']
     previous = receipt['lod_sidecar']
+    try:
+        generated_version, mapping_sha256 = pending['generated_version'], pending['mapping_sha256']
+        game_version, sidecar, previous_sha256 = pending['version'], pending['sidecar'], previous['sha256']
+    except (KeyError, TypeError) as error:
+        raise ValueError(f'Incomplete LOD repair journal in import receipt: {error!r}') from error
     health = LODHealth('repaired', 'Rebuilt using the reviewed replacement mapping.',
-                       pending['generated_version'], previous['sha256'], pending['mapping_sha256'])
-    write_lod_repair_request(directory, mod_name=mod.name, game_version=pending['version'], health=health)
-    receipt['lod_sidecar'] = pending['sidecar']
+                       generated_version, previous_sha256, mapping_sha256)
+    write_lod_repair_request(directory, mod_name=mod.name, game_version=game_version, health=health)
+    receipt['lod_sidecar'] = sidecar
     receipt.pop('lod_pending')
     _write_receipt(mod, receipt)
 
