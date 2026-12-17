@@ -452,6 +452,10 @@ class Paths:
 
         # Create temporary directory for copying
         tmp_dir = cls.get_free_path(dst_dir, id_start=0)
+        if tmp_dir == dst_dir:
+            # get_free_path returns a missing target itself; the temporary folder must differ,
+            # or the cleanup below deletes the finished copy
+            tmp_dir = cls.get_free_path(dst_dir.with_name(f'{dst_dir.name}_tmp'), id_start=0)
 
         if not tmp_dir.exists():
             tmp_dir.mkdir(parents=True)
