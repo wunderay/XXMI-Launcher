@@ -65,6 +65,31 @@ class ModPrefetchTests(unittest.TestCase):
         self.assertEqual(stats.files, 0)
         self.assertFalse(stats.completed)
 
+    def test_file_interrupted_by_stop_is_not_counted(self):
+        big = self.write('Mods/A Skin/big.buf', b'z' * 4096)
+        small = self.write('Mods/A Skin/small.buf', b's' * 10)
+
+        class StopAfterFirstChunk(threading.Event):
+            """Not set at the start of the loop; set once the first chunk of the first file is read."""
+            def __init__(self):
+                super().__init__()
+                self.checks = 0
+
+            def is_set(self):
+                self.checks += 1
+                return self.checks > 1
+
+        with mock.patch.object(mod_prefetch, 'CHUNK_SIZE', 1024):
+            interrupted = mod_prefetch.prefetch_files([str(big), str(small)], 10 ** 9, StopAfterFirstChunk())
+        self.assertEqual((interrupted.files, interrupted.bytes), (0, 0))
+        self.assertFalse(interrupted.completed)
+
+        # A stop seen right after the last chunk of a file still counts that file as read
+        with mock.patch.object(mod_prefetch, 'CHUNK_SIZE', 1024):
+            whole = mod_prefetch.prefetch_files([str(small), str(big)], 10 ** 9, StopAfterFirstChunk())
+        self.assertEqual((whole.files, whole.bytes), (1, 10))
+        self.assertFalse(whole.completed)
+
     def test_background_prefetcher_replaces_previous_run(self):
         first = mod_prefetch.ModPrefetcher.start(self.importer / 'd3dx.ini', budget=10 ** 9)
         second = mod_prefetch.ModPrefetcher.start(self.importer / 'd3dx.ini', budget=10 ** 9)
