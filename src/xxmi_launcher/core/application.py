@@ -932,6 +932,14 @@ class Application:
         except Exception:
             logging.exception("Failed to flush image cache writes during shutdown")
 
+        # A background mod hash update gets a short grace period; a stopped one resumes next launch
+        try:
+            from core.mod_hash_updater import BackgroundModHashUpdate
+            if not BackgroundModHashUpdate.finish_running(timeout=10.0):
+                logging.warning("Mod hash update still running at exit; it continues on the next launch")
+        except Exception:
+            logging.exception("Failed to finish the mod hash update during shutdown")
+
         logging.debug("App Exit")
         os._exit(os.EX_OK)
 

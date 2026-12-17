@@ -280,6 +280,20 @@ class ModelImporterSettingsFrame(SettingsContentFrame):
                 ),
 
                 SettingsSection(
+                    label_text=L('zzmi_mod_hash_section', 'Mod hash updates'),
+                    options=(SettingsOption(
+                        label_text=L('zzmi_mod_hash_label', 'Update mod hashes after game patches'),
+                        widget=OptionWidget.CHECKBOX,
+                        value_variable='Vars.Importers.ZZMI.Importer.update_mod_hashes',
+                        load_if=Condition(predicate=lambda: Config.Launcher.active_importer == 'ZZMI'),
+                        tooltip=L('zzmi_mod_hash_tooltip',
+                            'When the game is patched, rewrite changed hash values in installed mods from a reviewed '
+                            'hash catalog. Runs in the background at launch, checks at most once a day and stops '
+                            'checking once mods are up to date for the installed game version. Only hash lines change.'),
+                    ),),
+                ),
+
+                SettingsSection(
                     label_text=L('mod_backup_section', 'Mod backups'),
                     options=(
                         SettingsOption(

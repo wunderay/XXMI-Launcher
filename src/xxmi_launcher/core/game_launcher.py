@@ -332,6 +332,10 @@ class GameLauncher:
             # Read the mod files the DLL is about to load while the game boots (background priority)
             ModPrefetcher.start_for_importer(Config.Active.Importer.importer_path, Config.Launcher.prefetch_mod_files)
 
+            # Bring mod hashes up to date for this game patch on a background thread (never waited on)
+            if Config.Launcher.active_importer == 'ZZMI' and getattr(Config.Active.Importer, 'update_mod_hashes', False):
+                self.start_mod_hash_update(game_exe_path)
+
         # Configure game settings.
         Events.Fire(Events.Application.StatusUpdate(
             status=L('status_configuring', 'Configuring {entity}...').format(
@@ -402,6 +406,34 @@ class GameLauncher:
 
         if launch_context.parent_process:
             launch_context.parent_process.stop()
+
+    def start_mod_hash_update(self, game_exe_path):
+        """Start the background mod hash update. Any problem is logged; launching continues."""
+        try:
+            from core.mod_hash_updater import ModHashUpdater, BackgroundModHashUpdate, fetch_url
+            from core.utils.proxy import ProxyManager
+
+            importer = Config.Launcher.active_importer
+            catalog_url = Config.Active.Importer.mod_hash_catalog_url.strip()
+            if not catalog_url:
+                return None
+            proxy_manager = ProxyManager()
+            proxy_manager.configure(Config.Launcher.proxy)
+            proxies = dict(proxy_manager.proxies)
+            verify_ssl = Config.Launcher.verify_ssl
+            model_importer = self.model_importer
+
+            updater = ModHashUpdater(
+                importer=importer,
+                mods_path=Path(Config.Active.Importer.importer_path) / 'Mods',
+                state_path=Paths.App.Root / 'Mod Hash Updates' / importer,
+                game_version=lambda: model_importer.get_lod_game_version(game_exe_path),
+                fetch_catalog=lambda: fetch_url(catalog_url, proxies=proxies, verify_ssl=verify_ssl),
+            )
+            return BackgroundModHashUpdate.start(updater)
+        except Exception:
+            log.exception('Could not start the mod hash update')
+            return None
 
     def start_zzmi_frame_capture(self, process_name, game_exe_path):
         import json

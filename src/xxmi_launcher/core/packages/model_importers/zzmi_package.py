@@ -34,6 +34,9 @@ class ZZMIConfig(ModelImporterConfig):
     importer_folder: str = 'ZZMI/'
     mod_download_folder: str = ''
     capture_frame_times: bool = True
+    # Update `hash = ` values in installed mods after game patches, from a reviewed hash catalog (background)
+    update_mod_hashes: bool = True
+    mod_hash_catalog_url: str = 'https://raw.githubusercontent.com/wunderay/XXMI-Launcher/main/Catalogs/ZZMI/mod-hash-catalog.json'
     launch_options: str = ''
     xxmi_dll_inject_mode: InjectMode = InjectMode.HOOK
     d3dx_ini: dict[str, dict[str, dict[str, Any]]] = field(default_factory=lambda: {
