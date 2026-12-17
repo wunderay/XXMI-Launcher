@@ -505,7 +505,6 @@ class Paths:
 
         is_binary = isinstance(data, (bytes, bytearray, Path))
         mode = 'wb' if is_binary else 'w'
-        written_total = 0
 
         # Calculate IO deadline
         deadline = time.monotonic() + timeout
@@ -514,6 +513,8 @@ class Paths:
         tmp_path = None
         delay = base_delay
         while True:
+            # Count only the attempt that succeeds; a failed attempt's partial file is discarded
+            written_total = 0
             try:
                 fd, tmp_name = tempfile.mkstemp(dir=file_path.parent)
                 tmp_path = Path(tmp_name)

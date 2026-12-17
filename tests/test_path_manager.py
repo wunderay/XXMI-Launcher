@@ -51,6 +51,26 @@ class PathManagerTests(unittest.TestCase):
         self.assertEqual((dst / 'a.txt').read_text(), 'new')
         self.assertEqual(sorted(p.name for p in self.base.iterdir()), ['dst', 'src'])
 
+    def test_write_file_counts_bytes_of_the_successful_attempt_only(self):
+        target = self.base / 'out.bin'
+        data = b'x' * 1000
+        real_fsync = os.fsync
+        calls = []
+
+        def flaky_fsync(fd):
+            calls.append(fd)
+            if len(calls) == 1:
+                raise OSError(errno.EBUSY, 'busy')
+            return real_fsync(fd)
+
+        with mock.patch.object(path_manager.os, 'fsync', flaky_fsync), mock.patch.object(path_manager.time, 'sleep'):
+            written = Paths.write_file(target, data, silent=True)
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(written, len(data))
+        self.assertEqual(target.read_bytes(), data)
+        self.assertEqual([p.name for p in self.base.iterdir()], ['out.bin'])
+
 
 if __name__ == '__main__':
     unittest.main()
