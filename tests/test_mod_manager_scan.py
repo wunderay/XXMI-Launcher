@@ -162,13 +162,14 @@ class OptimizerCacheTests(ModsFolderTestCase):
 
     def optimize(self, reset_cache=False):
         validated = []
-        original = mod_manager.IniValidator.validate_ini
+        # Every ini read for validation goes through validate_file_text (clean ones stop there)
+        original = mod_manager.IniValidator.validate_file_text
 
-        def counting(validator, lines):
-            validated.append(lines)
-            return original(validator, lines)
+        def counting(validator, text):
+            validated.append(text)
+            return original(validator, text)
 
-        with mock.patch.object(mod_manager.IniValidator, 'validate_ini', counting):
+        with mock.patch.object(mod_manager.IniValidator, 'validate_file_text', counting):
             mod_manager.ModManager().optimize_mods_folder(
                 self.mods, cache_path=self.cache, dry_run=True, use_cache=True,
                 reset_cache=reset_cache, exclude_patterns=self.patterns)
