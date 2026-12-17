@@ -286,6 +286,12 @@ class LocaleEngine:
                         else:
                             raise ValueError(f'unknown locale string tag `{loc_tag}`')
 
+                    if loc_string is None:
+                        raise ValueError(f'missing `loc` locale string')
+
+                    if src_string is None:
+                        raise ValueError(f'missing `src` locale string')
+
                     # Consistency: force localized string to contain all placeholders from original
                     if '{' in src_string:
                         src_vars = self.extract_vars(src_string)
@@ -303,12 +309,6 @@ class LocaleEngine:
                     for target in self.html_link_pattern.findall(loc_string):
                         if not (target.startswith('{') and target.endswith('}')):
                             raise ValueError(f'localized string link target `{target}` is not a placeholder')
-
-                    if loc_string is None:
-                        raise ValueError(f'missing `loc` locale string')
-
-                    if src_string is None:
-                        raise ValueError(f'missing `src` locale string')
 
                 except Exception as e:
                     log.error(f'Malformed locale string: {e} in file {path}')
