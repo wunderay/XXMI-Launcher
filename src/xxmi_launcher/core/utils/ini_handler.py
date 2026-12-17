@@ -65,18 +65,20 @@ class IniHandlerSection:
                 self.modified = True
 
     def remove_option(self, name, value=None, not_equal=False):
+        # Option names match case-insensitively, like get_option and set_option
+        name = name.lower()
         if value is None:
             # Filter out all options with given name
-            filter_func = lambda option: option[0] != name
+            filter_func = lambda option: option[0].lower() != name
         else:
             if not_equal:
                 # Filter out all options with given name but different value
                 # Useful to make sure that section doesn't contain duplicate options with different values
-                filter_func = lambda option: option[0] != name or (option[0] == name and option[1] == str(value))
+                filter_func = lambda option: option[0].lower() != name or option[1] == str(value)
             else:
                 # Filter out all options with given name and same value
                 # Useful when ini contains multiple option with same name (deviates from classic format)
-                filter_func = lambda option: option[0] != name or (option[0] == name and option[1] != str(value))
+                filter_func = lambda option: option[0].lower() != name or option[1] != str(value)
 
         options = list(filter(filter_func, self.options))
 

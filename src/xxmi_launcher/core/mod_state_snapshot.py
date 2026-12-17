@@ -209,7 +209,10 @@ def guard_processes(config: dict | None = None, root: Path | None = None,
 
 def _ini_text(path: Path) -> str:
     raw = path.read_bytes()
-    for encoding in ("utf-8-sig", "utf-16", "cp1252"):
+    # UTF-16 without a BOM decodes almost any even-length byte string (into garbage), so try it
+    # only for text that looks like UTF-16: a BOM, or NUL bytes, which UTF-8/cp1252 INIs never hold.
+    utf16 = raw.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" in raw
+    for encoding in ("utf-8-sig", "utf-16", "cp1252") if utf16 else ("utf-8-sig", "cp1252"):
         try:
             return raw.decode(encoding)
         except UnicodeError:

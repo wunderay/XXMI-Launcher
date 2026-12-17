@@ -196,11 +196,24 @@ class ConfigMigrator:
         changed = False
 
         for patch_version, patch_func in patches.items():
-            if old_version < patch_version:
+            if self._version_key(old_version) < self._version_key(patch_version):
                 log.debug(f'Upgrading launcher config from {old_version} to {patch_version}...')
                 changed |= patch_func()
 
         return changed
+
+    @staticmethod
+    def _version_key(version: str) -> tuple[int, ...]:
+        # Compare versions numerically: as strings, '2.10.0' sorts before '2.3.0'
+        key = []
+        for part in version.split('.'):
+            digits = ''
+            for char in part:
+                if not '0' <= char <= '9':
+                    break
+                digits += char
+            key.append(int(digits) if digits else 0)
+        return tuple(key)
 
     # region Patches
 
