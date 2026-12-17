@@ -33,6 +33,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from core.locale_manager import L
+
 log = logging.getLogger(__name__)
 
 CATALOG_FORMAT = 1
@@ -45,6 +47,11 @@ STATE_FILE = 'state.json'
 REPORT_FILE = 'last-run.json'
 LOCK_FILE = 'updater.lock'
 STAGED_FOLDER = 'Staged'
+# Per-importer state lives in `<launcher folder>/Mod Hash Updates/<importer>`
+STATE_FOLDER = 'Mod Hash Updates'
+# A report worth telling the user about, kept until it is shown, and the key of the last one shown
+NOTICE_FILE = 'notice.json'
+NOTIFIED_FILE = 'notified.json'
 # Files the updater never edits: generated LOD sidecars carry their own receipts
 SKIPPED_FILE_NAMES = frozenset({'xxmi-generated-lods.ini'})
 
@@ -58,6 +65,11 @@ _HASH_LINE = re.compile(rb'(?:\A|(?<=\n)|(?<=\r))[ \t]*hash[ \t]*=[ \t]*([0-9a-f
 
 class CatalogError(ValueError):
     pass
+
+
+def state_path_for(launcher_root: Path, importer: str) -> Path:
+    """Folder of an importer's update state, report and notice."""
+    return Path(launcher_root) / STATE_FOLDER / importer
 
 
 def version_key(version: str) -> tuple[int, ...]:
@@ -554,6 +566,7 @@ class ModHashUpdater:
                 _save_json(self.state_path / REPORT_FILE, report.as_dict())
             except OSError:
                 log.debug('Could not write the mod hash update report', exc_info=True)
+            save_notice(self.state_path, report.as_dict())
         return report
 
     def _run_locked(self, report: RunReport):
@@ -813,6 +826,164 @@ class ModHashUpdater:
             # Without a saved record, a later run could apply a patch to the same file twice
             raise StateSaveError(str(last_error))
         log.warning('Could not save the mod hash update state: %s', last_error)
+
+
+# region Notices
+
+NOTICE_LIST_LIMIT = 3
+MAX_NOTICE_BYTES = 4 * 1024 * 1024
+# Runs that never reached the mods have nothing to tell
+_QUIET_STATUSES = frozenset({'not-run', 'skipped', 'waiting'})
+# Skip reasons (see `_update_mods`, `_write_mod_file`, `_apply_staged`) of files that were in use or
+# changed meanwhile and are tried again on a later run
+RETRIED_SKIP_REASONS = ('could not read', 'could not write', 'changed while updating', 'changed since it was staged')
+
+
+def _text_list(value) -> list[str]:
+    return sorted({item for item in value if isinstance(item, str)}) if isinstance(value, list) else []
+
+
+def notice_details(report) -> dict | None:
+    """What a run report (`RunReport.as_dict()`) has worth telling the user, or None if nothing.
+
+    That is: files that were updated, mods that need a manual fix, and files that were in use or
+    changed meanwhile (staged or skipped, written on a later run). Damaged values are ignored.
+    """
+    if not isinstance(report, dict) or report.get('status') in _QUIET_STATUSES:
+        return None
+    hash_changes = report.get('hash_changes')
+    if not isinstance(hash_changes, int) or isinstance(hash_changes, bool) or hash_changes < 0:
+        hash_changes = 0
+    manual = report.get('manual_mods')
+    manual_mods = {name: _text_list(reasons) for name, reasons in manual.items()
+                   if isinstance(name, str)} if isinstance(manual, dict) else {}
+    skipped = report.get('skipped_files')
+    retried = [name for name, reason in skipped.items()
+               if isinstance(name, str) and isinstance(reason, str) and reason.startswith(RETRIED_SKIP_REASONS)
+               ] if isinstance(skipped, dict) else []
+    details = {
+        'status': report.get('status') if isinstance(report.get('status'), str) else '',
+        'game_version': report.get('game_version') if isinstance(report.get('game_version'), str) else None,
+        'catalog_patch': report.get('catalog_patch') if isinstance(report.get('catalog_patch'), str) else None,
+        'updated_files': _text_list(report.get('updated_files')),
+        'hash_changes': hash_changes,
+        'manual_mods': manual_mods,
+        'waiting_files': sorted(set(_text_list(report.get('staged_files'))) | set(retried)),
+    }
+    if not (details['updated_files'] or details['manual_mods'] or details['waiting_files']):
+        return None
+    return details
+
+
+def notice_key(details: dict) -> str:
+    """Identifies a notice by its content, so the same outcome is never shown twice."""
+    return hashlib.sha256(json.dumps(details, sort_keys=True).encode('utf-8')).hexdigest()
+
+
+def _md_text(value) -> str:
+    """Plain text for the Markdown message box: one short line, no markup or HTML."""
+    text = ' '.join(str(value).split())
+    if len(text) > 200:
+        text = text[:199] + '\u2026'
+    text = text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    # Characters Python-Markdown can escape; braces too, so a name is never read as a locale placeholder
+    return re.sub(r'([\\`*_\[\]{}()#+!-])', r'\\\1', text)
+
+
+def _capped(items: list[str], limit: int) -> list[str]:
+    shown = items[:max(1, limit)]
+    if len(items) > len(shown):
+        shown.append(L('mod_hash_notice_more', 'and {count} more').format(count=len(items) - len(shown)))
+    return shown
+
+
+def format_notice(details: dict, report_path: Path | str | None = None, limit: int = NOTICE_LIST_LIMIT) -> str:
+    """The message for `notice_details(...)`, with lists capped to `limit` entries and "and N more"."""
+    parts = []
+    if details['updated_files']:
+        parts.append(L('mod_hash_notice_updated',
+                       'Mod files updated for game patch {patch}: **{files}** ({changes} hash changes).').format(
+            patch=_md_text(details.get('catalog_patch') or details.get('game_version') or '?'),
+            files=len(details['updated_files']),
+            changes=details['hash_changes'],
+        ))
+    if details['manual_mods']:
+        mods = []
+        for name in sorted(details['manual_mods'], key=str.lower):
+            reasons = details['manual_mods'][name]
+            reason = '; '.join(_md_text(text) for text in _capped(reasons, limit)) if reasons else ''
+            mods.append(f'**{_md_text(name)}**: {reason}' if reason else f'**{_md_text(name)}**')
+        parts.append(L('mod_hash_notice_manual',
+                       'Mods that need a manual fix and were left unchanged: **{count}**').format(count=len(mods)))
+        parts.append('\n'.join(f'- {line}' for line in _capped(mods, limit)))
+    if details['waiting_files']:
+        parts.append(L('mod_hash_notice_waiting',
+                       'Files that were in use or changed during the update: **{count}**. '
+                       'They are updated on a later launch.').format(count=len(details['waiting_files'])))
+    if report_path is not None:
+        parts.append(L('mod_hash_notice_report', 'Full report: {path}').format(path=_md_text(report_path)))
+    return '\n\n'.join(str(part) for part in parts)
+
+
+def save_notice(state_path: Path, report: dict):
+    """Keep a report worth telling the user about until it is shown. Never raises."""
+    try:
+        if notice_details(report) is not None:
+            _save_json(Path(state_path) / NOTICE_FILE, report)
+    except Exception:
+        log.debug('Could not write the mod hash update notice', exc_info=True)
+
+
+def _read_report(path: Path) -> dict | None:
+    with open(path, 'rb') as file:
+        data = file.read(MAX_NOTICE_BYTES + 1)
+    if len(data) > MAX_NOTICE_BYTES:
+        return None
+    value = json.loads(data.decode('utf-8'))
+    return value if isinstance(value, dict) else None
+
+
+@dataclass(frozen=True)
+class PendingNotice:
+    key: str
+    details: dict
+    report_path: Path
+
+    def message(self, limit: int = NOTICE_LIST_LIMIT) -> str:
+        return format_notice(self.details, self.report_path, limit)
+
+
+def pending_notice(state_path: Path) -> PendingNotice | None:
+    """The notice not shown yet, if any. Reads `notice.json`, or a `last-run.json` written before
+    notices existed. Never raises: a damaged or missing file means there is nothing to show."""
+    try:
+        state_path = Path(state_path)
+        notice_path = state_path / NOTICE_FILE
+        source = notice_path if notice_path.is_file() else state_path / REPORT_FILE
+        if not source.is_file():
+            return None
+        details = notice_details(_read_report(source))
+        if details is None:
+            return None
+        key = notice_key(details)
+        if _load_json(state_path / NOTIFIED_FILE).get('key') == key:
+            return None
+        return PendingNotice(key, details, state_path / REPORT_FILE)
+    except Exception:
+        log.debug('Could not read the mod hash update notice', exc_info=True)
+        return None
+
+
+def mark_notice_shown(state_path: Path, key: str) -> bool:
+    """Record that the notice with `key` was shown, so it never shows again. Never raises."""
+    try:
+        _save_json(Path(state_path) / NOTIFIED_FILE, {'key': key, 'shown_at': time.time()})
+        return True
+    except Exception:
+        log.warning('Could not record that the mod hash update notice was shown', exc_info=True)
+        return False
+
+# endregion
 
 
 def fetch_url(url: str, proxies: dict | None = None, verify_ssl: bool = True, timeout: float = 15.0) -> bytes:

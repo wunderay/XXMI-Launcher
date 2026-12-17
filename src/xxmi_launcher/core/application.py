@@ -53,6 +53,8 @@ class Application:
         self._mod_state_results = Queue()
         self._zzmi_inbox = None
         self._zzmi_inbox_running = False
+        # The last mod hash update's notice is looked for once per launcher start
+        self._mod_hash_notice_scheduled = False
 
         # Load config json
         config_error = None
@@ -222,6 +224,11 @@ class Application:
         self.gui.after(100, self.run_as_thread, self.auto_update)
         self.gui.after(2000, self._check_zzmi_downloads)
 
+        # Quick launch (--nogui) goes straight to the game: no notice there, it waits for a normal start
+        if not self.args.nogui and not self._mod_hash_notice_scheduled:
+            self._mod_hash_notice_scheduled = True
+            self.gui.after(3000, self._show_mod_hash_notice)
+
         if open_settings:
             Events.Fire(Events.Application.OpenSettings())
 
@@ -250,6 +257,41 @@ class Application:
             self._zzmi_inbox = ZZMIInbox(inbox, importer)
         self._zzmi_inbox_running = True
         self.run_as_thread(self._import_zzmi_downloads, self._zzmi_inbox)
+
+    def _show_mod_hash_notice(self, attempts: int = 120):
+        """Tell the user, once, what the last background mod hash update did, when the launcher is idle.
+
+        The message is non-modal: showing it returns at once and nothing waits for the user to close it,
+        so it can't delay a launch. While anything is running (a launch, an update, a dialogue, settings, a
+        worker thread), it waits and checks again each second, giving up for this start after `attempts` tries.
+        Any problem is only logged.
+        """
+        try:
+            if self.shutting_down or attempts <= 0:
+                return
+            from core.mod_hash_updater import BackgroundModHashUpdate, mark_notice_shown, pending_notice, state_path_for
+            with self.thread_lock:
+                busy = (self.is_locked or self._mod_state_pending or self.package_manager.update_running
+                        or self.gui.message_frame is not None or bool(BackgroundModHashUpdate.running)
+                        or any(thread.is_alive() for thread in self.threads))
+            # An open settings window would be hidden by the message and shown again over it
+            settings_frame = self.gui.launcher_frame.grab('SettingsFrame') if self.gui.launcher_frame else None
+            busy = busy or bool(settings_frame and not settings_frame.is_hidden)
+            if busy:
+                self.gui.after(1000, self._show_mod_hash_notice, attempts - 1)
+                return
+            state_path = state_path_for(Paths.App.Root, Config.Launcher.active_importer)
+            notice = pending_notice(state_path)
+            if notice is None:
+                return
+            self.gui.show_messagebox(Events.Application.ShowInfo(
+                modal=False,
+                title=L('mod_hash_notice_title', 'Mod hash update'),
+                message=notice.message(),
+            ))
+            mark_notice_shown(state_path, notice.key)
+        except Exception:
+            logging.exception('Failed to show the mod hash update notice')
 
     def _import_zzmi_downloads(self, inbox):
         from core.mod_prefetch import background_io
