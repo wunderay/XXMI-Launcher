@@ -864,4 +864,5 @@ class Version:
         return float(f'{self.version[0]}.{self.version[1]}{self.version[2]}')
 
     def as_ints(self):
-        return [map(int, self.version)]
+        # A version without a patch digit (e.g. 1.2) parses its last part as ''.
+        return [int(part or 0) for part in self.version]

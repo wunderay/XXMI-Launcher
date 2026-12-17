@@ -92,7 +92,7 @@ class AdvancedSettingsFrame(SettingsContentFrame):
                                 List of additional DLL paths to inject into the game process. 1 path per line.
                                 injection will be made via WriteProcessMemory method.
                                 Example (inject ReShade dll):
-                                `C:\Games\ReShade\ReShade64.dll`
+                                `C:\\Games\\ReShade\\ReShade64.dll`
                             """),
                         ),
 

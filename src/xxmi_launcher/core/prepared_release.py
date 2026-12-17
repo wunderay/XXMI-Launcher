@@ -98,6 +98,9 @@ class _StagedFile:
             self.stream.flush()
             os.fsync(self.stream.fileno())
         except BaseException:
+            if self.stream is None:
+                # fdopen never took ownership of the descriptor, so close() cannot.
+                os.close(fd)
             self.close()
             raise
 
@@ -307,11 +310,31 @@ def _restore_preparation_ini(current, previous):
     section = re.compile(rb'(?im)^\[ModLoading\][^\r\n]*\r?\n.*?(?=^\[|\Z)', re.DOTALL)
     old = section.search(previous)
     replacement = old.group() if old else b''
-    if section.search(current):
-        return section.sub(lambda match: replacement, current, count=1)
+    newline = b'\r\n' if b'\r\n' in current else b'\n'
+    if found := section.search(current):
+        # Keep the line ending the replaced span had: a section that previously
+        # ended the file without one must not glue itself onto the next header,
+        # and the file must not gain or lose its final newline.
+        replacement = _with_line_end(replacement, found.group().endswith(b'\n'), newline)
+        return current[:found.start()] + replacement + current[found.end():]
     if not replacement:
         return current
-    return current + (b'\n' if current and not current.endswith(b'\n') else b'') + replacement
+    if not current:
+        return replacement
+    separator = b'' if current.endswith(b'\n') else newline
+    return current + separator + _with_line_end(replacement, current.endswith(b'\n'), newline)
+
+
+def _with_line_end(data, line_end, newline):
+    if not data:
+        return data
+    if line_end and not data.endswith(b'\n'):
+        return data + newline
+    if not line_end and data.endswith(b'\n'):
+        stripped = data[:-2] if data.endswith(b'\r\n') else data[:-1]
+        # A bare header still needs its newline to be recognised as our section.
+        return stripped if b'\n' in stripped else data
+    return data
 
 
 class InstalledRelease:

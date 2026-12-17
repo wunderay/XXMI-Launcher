@@ -44,6 +44,18 @@ class CommandFileTests(unittest.TestCase):
         self.assertIn('rename', str(raised.exception))
         self.assertNotIn('{name}', str(raised.exception))
 
+    def test_version_as_ints_returns_one_int_per_part(self):
+        cases = (('global $version = 0.71\n', [0, 7, 1]), ('global $version = 2.10\n', [2, 1, 0]),
+                 ('global $version = 1.2\n', [1, 2, 0]))
+        for text, expected in cases:
+            ini_path = self.root / 'main.ini'
+            ini_path.write_text(text, encoding='utf-8')
+            with self.subTest(text=text):
+                self.assertEqual(self.loaded.Version(ini_path).as_ints(), expected)
+        ini_path.write_text('global $version = 1.2\n', encoding='utf-8')
+        two_part = self.loaded.Version(ini_path, pattern=r'^global \$version = (\d+)\.(\d)')
+        self.assertEqual(two_part.as_ints(), [1, 2, 0])
+
 
 if __name__ == '__main__':
     unittest.main()
