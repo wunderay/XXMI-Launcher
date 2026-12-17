@@ -38,3 +38,4 @@
 - Added offline fit controls, shared slider scene and texture reuse, per-draw material selection and local animation lookup. Reviewed D3D11 programs run on a separate device. Optional pose and rig data stay local.
 - Added dry-run analysis of duplicate position loads and matching LOD passes, plus a lossless legacy atlas packing check. Offline trials on local inputs reused 130 read-only sources and 77 repeated passes. Live frame pacing and exact game rendering remain unverified.
 - Gardening: `tests/test_workflow_rules.py` fails on an unpinned or off-requirements `pip install` in a workflow (#10) and on comparing with `pull_request.base.sha` (#8, #10).
+- Core bug fixes, each with a regression test: snapshot INI checks no longer read BOM-less cp1252 files as UTF-16, package downloads reject HTTP error pages, proxy credentials are percent-encoded, INI option removal ignores name case, and config migrations compare versions numerically.
