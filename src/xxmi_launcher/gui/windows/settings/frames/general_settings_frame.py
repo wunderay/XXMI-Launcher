@@ -132,7 +132,7 @@ class GeneralSettingsFrame(SettingsContentFrame):
                                 Warning! This command also overrides `Launch Options` from General Settings.
                                 Note: If you want to start game exe with another custom exe, do it here.
                                 Example (equivalent for command internally used by launcher to start GI via FPS unlocker):
-                                `start /d "C:\Games\XXMI Launcher\Resources\Packages\GI-FPS-Unlocker" unlockfps_nc.exe`
+                                `start /d "C:\\Games\\XXMI Launcher\\Resources\\Packages\\GI-FPS-Unlocker" unlockfps_nc.exe`
                             """),
                             visible_if=Condition(
                                 variables=("Vars.Active.Importer.game_launch",),

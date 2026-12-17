@@ -370,7 +370,13 @@ class Sleepy:
         # Consume footer bytes and assert footer integrity
         reader.emulate_sleepy_binary_formatter_footer_assertion()
 
-        return ''.join(buffer_chars[:j])
+        # internal_decode yields one character per stored byte. write_string stores UTF-8,
+        # so decode it as UTF-8; bytes that are not valid UTF-8 keep the per-byte reading.
+        content = ''.join(buffer_chars[:j])
+        try:
+            return content.encode('latin-1').decode('utf-8')
+        except UnicodeError:
+            return content
 
     def write_string(self, stream: io.BytesIO, content: str, magic: bytes):
         # Stream assertion
