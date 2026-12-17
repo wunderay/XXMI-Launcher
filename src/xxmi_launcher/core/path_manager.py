@@ -518,7 +518,13 @@ class Paths:
             try:
                 fd, tmp_name = tempfile.mkstemp(dir=file_path.parent)
                 tmp_path = Path(tmp_name)
-                with os.fdopen(fd, mode, encoding=encoding if not is_binary else None) as f:
+                try:
+                    f = os.fdopen(fd, mode, encoding=encoding if not is_binary else None)
+                except BaseException:
+                    # fdopen did not take ownership of the descriptor
+                    os.close(fd)
+                    raise
+                with f:
                     # Write bytes/string directly
                     if isinstance(data, (bytes, bytearray, str)):
                         for i in range(0, len(data), cls.CHUNK_SIZE):
@@ -549,6 +555,15 @@ class Paths:
                 # Retry with exponential backoff + jitter
                 time.sleep(delay + delay * 0.1 * (2 * random.random() - 1))
                 delay = min(delay * 2, max_delay)
+
+            except BaseException:
+                # Non-retryable failure (e.g. data that cannot be encoded): drop the partial temp file
+                if tmp_path and tmp_path.exists():
+                    try:
+                        os.unlink(tmp_path)
+                    except (OSError, PermissionError):
+                        pass
+                raise
 
         # Replace existing file with temp file
         remaining_timeout = max(0.0, deadline - time.monotonic())

@@ -71,6 +71,44 @@ class PathManagerTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), data)
         self.assertEqual([p.name for p in self.base.iterdir()], ['out.bin'])
 
+    def test_write_file_closes_the_temp_handle_when_opening_it_fails(self):
+        target = self.base / 'out.txt'
+        real_mkstemp = path_manager.tempfile.mkstemp
+        real_fdopen = os.fdopen
+        handles = []
+
+        def tracking_mkstemp(*args, **kwargs):
+            fd, name = real_mkstemp(*args, **kwargs)
+            handles.append(fd)
+            return fd, name
+
+        def flaky_fdopen(fd, *args, **kwargs):
+            if len(handles) == 1:
+                raise OSError(errno.EBUSY, 'busy')
+            return real_fdopen(fd, *args, **kwargs)
+
+        with mock.patch.object(path_manager.tempfile, 'mkstemp', tracking_mkstemp), \
+                mock.patch.object(path_manager.os, 'fdopen', flaky_fdopen), \
+                mock.patch.object(path_manager.time, 'sleep'):
+            Paths.write_file(target, 'text', silent=True)
+
+        self.assertEqual(len(handles), 2)
+        with self.assertRaises(OSError) as raised:
+            os.fstat(handles[0])
+        self.assertEqual(raised.exception.errno, errno.EBADF)
+        self.assertEqual(target.read_text(), 'text')
+        self.assertEqual([p.name for p in self.base.iterdir()], ['out.txt'])
+
+    def test_write_file_leaves_no_temp_file_when_data_cannot_be_encoded(self):
+        target = self.base / 'out.txt'
+        target.write_text('old')
+
+        with self.assertRaises(UnicodeEncodeError):
+            Paths.write_file(target, 'bad \udc80 surrogate', silent=True)
+
+        self.assertEqual(target.read_text(), 'old')
+        self.assertEqual([p.name for p in self.base.iterdir()], ['out.txt'])
+
 
 if __name__ == '__main__':
     unittest.main()
