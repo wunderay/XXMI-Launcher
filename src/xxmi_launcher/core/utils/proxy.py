@@ -1,5 +1,6 @@
 from enum import Enum
 from dataclasses import dataclass, field
+from urllib.parse import quote
 
 from core.locale_manager import L
 from core.config.enums import ProxyType
@@ -59,4 +60,7 @@ class ProxyManager:
         if user is None or (not user and not password):
             self.proxies[protocol] = f'{scheme}://{host}:{port}'
         else:
+            # Percent-encode credentials: an @, :, / or # in them would otherwise be read as part of the
+            # host or port (requests decodes them again before authenticating)
+            user, password = quote(user, safe=''), quote(password or '', safe='')
             self.proxies[protocol] = f'{scheme}://{user}:{password}@{host}:{port}'
