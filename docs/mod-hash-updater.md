@@ -13,6 +13,10 @@ After a game patch changes asset hashes, the launcher rewrites the matching `has
 - Each file is replaced atomically. A file another program holds open is staged and written on a later run, if it still has the bytes the update was planned from.
 - Results: `Mod Hash Updates/ZZMI/last-run.json` in the launcher folder, and the launcher log.
 
+## Notices
+
+The next time the launcher window opens normally and is idle (no launch, update, dialogue or other task running), it shows once what the last update did: how many mod files were updated (and hash changes), which mods need a manual fix and why (a few listed, then "and N more"), and how many files were in use or changed and wait for a later launch. Runs with nothing to tell (up to date, skipped, waiting, failed) show nothing. The message is non-modal, so showing it never delays a launch, and quick launch (`--nogui`) never shows it; it waits for the next normal start. A report worth telling is kept in `notice.json` beside `last-run.json` until shown, so later quiet runs don't replace it; `notified.json` records the content key of the last one shown, so the same outcome is never shown twice. A damaged file only means no notice.
+
 ## What changes
 
 Only the 8-digit value of `hash = ` lines, keeping its letter case. Every other byte stays the same. UTF-16 files, generated LOD sidecars (`xxmi-generated-lods.ini`), symlinked or hard-linked files, and linked folders are not edited. Nothing from a mod is run and no mod is downloaded.

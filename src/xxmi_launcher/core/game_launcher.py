@@ -410,7 +410,7 @@ class GameLauncher:
     def start_mod_hash_update(self, game_exe_path):
         """Start the background mod hash update. Any problem is logged; launching continues."""
         try:
-            from core.mod_hash_updater import ModHashUpdater, BackgroundModHashUpdate, fetch_url
+            from core.mod_hash_updater import ModHashUpdater, BackgroundModHashUpdate, fetch_url, state_path_for
             from core.utils.proxy import ProxyManager
 
             importer = Config.Launcher.active_importer
@@ -426,7 +426,7 @@ class GameLauncher:
             updater = ModHashUpdater(
                 importer=importer,
                 mods_path=Path(Config.Active.Importer.importer_path) / 'Mods',
-                state_path=Paths.App.Root / 'Mod Hash Updates' / importer,
+                state_path=state_path_for(Paths.App.Root, importer),
                 game_version=lambda: model_importer.get_lod_game_version(game_exe_path),
                 fetch_catalog=lambda: fetch_url(catalog_url, proxies=proxies, verify_ssl=verify_ssl),
             )

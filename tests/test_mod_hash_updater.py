@@ -11,6 +11,7 @@ from core import mod_hash_updater as updater_module
 from core.mod_hash_updater import (
     BackgroundModHashUpdate, CatalogError, ModHashUpdater, UpdaterLock,
     find_hashes, parse_catalog, rewrite_hashes, version_covers,
+    format_notice, mark_notice_shown, notice_details, pending_notice,
 )
 
 REPO = Path(__file__).resolve().parent.parent
@@ -466,6 +467,151 @@ class RunTests(UpdaterCase):
         self.assertEqual(report['status'], 'up-to-date')
 
 
+class NoticeTests(UpdaterCase):
+
+    def test_updated_run_leaves_a_notice_with_counts_and_patch(self):
+        self.mod('Anby', {'Anby.ini': INI})
+        self.mod('Ellen', {'Ellen.ini': b'hash = 496a781d\nhash = 496a781d\n'})
+        self.catalog_bytes = catalog(patch('3.4', [('496a781d', '39538886')]))
+        self.assertEqual(self.run_updater().status, 'updated')
+        notice = pending_notice(self.state)
+        self.assertIsNotNone(notice)
+        self.assertEqual(notice.details['updated_files'], ['Anby/Anby.ini', 'Ellen/Ellen.ini'])
+        message = notice.message()
+        self.assertIn('game patch 3.4: **2** (3 hash changes)', message)
+        self.assertIn('last\\-run.json', message)
+        self.assertNotIn('manual fix', message)
+
+    def test_notice_is_shown_once(self):
+        self.mod('Anby', {'Anby.ini': INI})
+        self.catalog_bytes = catalog(patch('3.4', [('496a781d', '39538886')]))
+        self.run_updater()
+        notice = pending_notice(self.state)
+        self.assertTrue(mark_notice_shown(self.state, notice.key))
+        self.assertIsNone(pending_notice(self.state))
+        # The same outcome written again (other timing) is not shown again
+        report = json.loads((self.state / 'notice.json').read_text())
+        report['seconds'] = 99.0
+        (self.state / 'notice.json').write_text(json.dumps(report))
+        self.assertIsNone(pending_notice(self.state))
+        # A new outcome is shown
+        report['updated_files'].append('Ellen/Ellen.ini')
+        (self.state / 'notice.json').write_text(json.dumps(report))
+        self.assertIsNotNone(pending_notice(self.state))
+
+    def test_later_quiet_runs_keep_an_unshown_notice(self):
+        self.mod('Anby', {'Anby.ini': INI})
+        self.catalog_bytes = catalog(patch('3.4', [('496a781d', '39538886')]))
+        self.run_updater()
+        # Quick launches after the update: up to date, nothing to tell, the notice stays
+        self.assertEqual(self.run_updater().status, 'up-to-date')
+        self.assertEqual(json.loads((self.state / 'last-run.json').read_text())['status'], 'up-to-date')
+        self.assertEqual(pending_notice(self.state).details['updated_files'], ['Anby/Anby.ini'])
+
+    def test_report_written_before_notices_existed_is_shown(self):
+        self.state.mkdir()
+        (self.state / 'last-run.json').write_text(json.dumps(
+            {'status': 'updated', 'catalog_patch': '3.4', 'updated_files': ['A/a.ini'], 'hash_changes': 1}))
+        self.assertIn('**1** (1 hash changes)', pending_notice(self.state).message())
+
+    def test_manual_mods_are_listed_and_capped(self):
+        manual = {f'Mod{index}': [f'0000000{index}: needs a remap'] for index in range(5)}
+        details = notice_details({'status': 'up-to-date', 'manual_mods': manual})
+        message = format_notice(details, limit=3)
+        self.assertIn('left unchanged: **5**', message)
+        self.assertIn('- **Mod0**: 00000000: needs a remap', message)
+        self.assertIn('- **Mod2**', message)
+        self.assertNotIn('Mod3', message)
+        self.assertIn('- and 2 more', message)
+
+    def test_manual_fix_from_a_run_is_reported(self):
+        self.mod('Remielle', {'main.ini': b'hash = 13572468\n'})
+        self.catalog_bytes = catalog(patch('3.4', [], [('13572468', 'needs bone repair')]))
+        self.assertEqual(self.run_updater().status, 'up-to-date')
+        self.assertIn('**Remielle**: 13572468: needs bone repair', pending_notice(self.state).message())
+
+    def test_locked_and_staged_files_are_reported(self):
+        self.mod('Anby', {'Anby.ini': INI})
+        self.catalog_bytes = catalog(patch('3.4', [('496a781d', '39538886')]))
+        original = updater_module.write_atomic
+
+        def busy(path, data):
+            if path.name == 'Anby.ini':
+                raise PermissionError(13, 'in use')
+            original(path, data)
+
+        with mock.patch.object(updater_module, 'write_atomic', busy):
+            self.assertEqual(self.run_updater().status, 'partial')
+        notice = pending_notice(self.state)
+        self.assertEqual(notice.details['waiting_files'], ['Anby/Anby.ini'])
+        self.assertIn('in use or changed during the update: **1**', notice.message())
+
+    def test_unreadable_file_is_reported_as_waiting(self):
+        self.mod('Anby', {'Anby.ini': INI})
+        self.catalog_bytes = catalog(patch('3.4', [('496a781d', '39538886')]))
+        original = Path.read_bytes
+
+        def read_bytes(path):
+            if path.name == 'Anby.ini':
+                raise PermissionError(13, 'denied')
+            return original(path)
+        with mock.patch.object(Path, 'read_bytes', read_bytes):
+            self.run_updater()
+        self.assertEqual(pending_notice(self.state).details['waiting_files'], ['Anby/Anby.ini'])
+
+    def test_nothing_to_say(self):
+        for report in (
+            {'status': 'up-to-date'},
+            {'status': 'skipped', 'reason': 'catalog was checked less than 24 hours ago'},
+            {'status': 'waiting', 'updated_files': ['A/a.ini']},
+            {'status': 'not-run'},
+            {'status': 'failed', 'reason': 'catalog unavailable'},
+            {'status': 'updated', 'skipped_files': {'A/a.ini': 'UTF-16 files are not edited'}},
+            {'status': 'partial', 'updated_files': 'A/a.ini', 'manual_mods': ['x'], 'staged_files': {}},
+            ['not', 'a', 'report'],
+            None,
+        ):
+            with self.subTest(report=report):
+                self.assertIsNone(notice_details(report))
+
+    def test_quiet_runs_write_no_notice(self):
+        self.catalog_bytes = catalog(patch('3.4'))
+        self.run_updater()
+        self.version = None
+        self.run_updater()
+        self.assertFalse((self.state / 'notice.json').exists())
+        self.assertIsNone(pending_notice(self.state))
+
+    def test_damaged_files_never_raise(self):
+        self.state.mkdir()
+        for data in (b'{not json', b'\xff\xfe\x00', b'[]', json.dumps({'status': 'updated', 'updated_files': [1, None],
+                                                                        'hash_changes': 'many'}).encode()):
+            with self.subTest(data=data):
+                (self.state / 'notice.json').write_bytes(data)
+                self.assertIsNone(pending_notice(self.state))
+        (self.state / 'notice.json').write_text(json.dumps({'status': 'updated', 'updated_files': ['A/a.ini'],
+                                                            'hash_changes': True}))
+        (self.state / 'notified.json').write_bytes(b'garbage')
+        self.assertIn('(0 hash changes)', pending_notice(self.state).message())
+        self.assertIsNone(pending_notice(self.root / 'missing'))
+
+    def test_notice_save_failure_does_not_break_the_run(self):
+        self.mod('Anby', {'Anby.ini': INI})
+        self.catalog_bytes = catalog(patch('3.4', [('496a781d', '39538886')]))
+        with mock.patch.object(updater_module, 'notice_details', side_effect=RuntimeError('boom')):
+            self.assertEqual(self.run_updater().status, 'updated')
+        self.assertFalse((self.state / 'notice.json').exists())
+
+    def test_markup_in_names_is_shown_as_text(self):
+        details = notice_details({'status': 'updated', 'catalog_patch': '3.4', 'updated_files': ['x'],
+                                  'manual_mods': {'<b>Evil</b> {title} **x**': ['1234abcd: [link](http://x)']}})
+        message = format_notice(details)
+        self.assertNotIn('<b>', message)
+        self.assertNotIn('{title}', message)
+        self.assertNotIn('](', message)
+        self.assertIn('&lt;b&gt;Evil&lt;/b&gt; \\{title\\} \\*\\*x\\*\\*', message)
+
+
 class LockTests(unittest.TestCase):
 
     def test_second_run_is_skipped_while_locked(self):
@@ -556,6 +702,36 @@ class LauncherWiringTests(unittest.TestCase):
     def test_fetch_url_refuses_plain_http(self):
         with self.assertRaises(ValueError):
             updater_module.fetch_url('http://example.invalid/catalog.json')
+
+    def test_notice_waits_for_idle_launcher_is_non_modal_and_skips_quick_launch(self):
+        source = (REPO / 'src' / 'xxmi_launcher' / 'core' / 'application.py').read_text(encoding='utf-8')
+        init = source[source.index('    def __init__('):source.index('    def initialize_gui(')]
+        # Quick launch returns before the GUI (and so the notice) is set up
+        quick = init.index('if self.args.nogui:')
+        self.assertLess(quick, init.index('self.launch()'))
+        self.assertLess(init.index('self.launch()'), init.index('self.initialize_gui()'))
+
+        gui = source[source.index('    def initialize_gui('):source.index('    def _check_zzmi_downloads(')]
+        schedule = gui.index('self.gui.after(3000, self._show_mod_hash_notice)')
+        self.assertIn('if not self.args.nogui', gui[gui.rindex('\n\n', 0, schedule):schedule])
+        self.assertLess(schedule, gui.index('self.gui.open()'))
+
+        notice = source[source.index('    def _show_mod_hash_notice('):source.index('    def _import_zzmi_downloads(')]
+        self.assertIn('modal=False', notice)
+        self.assertNotIn('modal=True', notice)
+        self.assertNotIn('wait_window', notice)
+        self.assertNotIn('run_as_thread', notice)
+        for busy in ('self.is_locked', 'update_running', 'message_frame is not None', 'SettingsFrame',
+                     'BackgroundModHashUpdate.running', 'thread.is_alive()'):
+            self.assertIn(busy, notice)
+        self.assertLess(notice.index('if busy:'), notice.index('show_messagebox('))
+        self.assertLess(notice.index('show_messagebox('), notice.index('mark_notice_shown('))
+        self.assertIn('except Exception:', notice)
+
+    def test_launcher_and_notice_share_the_state_folder(self):
+        source = (REPO / 'src' / 'xxmi_launcher' / 'core' / 'game_launcher.py').read_text(encoding='utf-8')
+        self.assertIn('state_path=state_path_for(Paths.App.Root, importer)', source)
+        self.assertEqual(updater_module.state_path_for(Path('root'), 'ZZMI'), Path('root') / 'Mod Hash Updates' / 'ZZMI')
 
 
 if __name__ == '__main__':
