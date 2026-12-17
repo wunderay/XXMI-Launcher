@@ -196,6 +196,15 @@ class GitHubClient:
             stream=True
         )
 
+        # An error page (missing asset or manifest, server error) must not be returned as file data
+        if not 200 <= response.status_code < 300:
+            response.close()
+            raise ValueError(L('error_github_download_failed', """
+                 Failed to download {url}!
+
+                 GitHub answered with HTTP status {status}.
+            """).format(url=url, status=response.status_code))
+
         downloaded_bytes = 0
         total_bytes = int(response.headers.get("content-length", 0))
         if update_progress_callback is not None:
