@@ -2,6 +2,7 @@ import logging
 import json
 import fnmatch
 import os
+import re
 
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -51,34 +52,60 @@ class IniFile:
     key: str
     # Same value as `path.stat().st_mtime`, taken from the directory listing where the OS provides it
     mtime: float
+    # The same file as `path` as a plain string (from the listing), so reading it skips Path formatting
+    open_path: str | None = None
+
+    @property
+    def readable_path(self) -> str | Path:
+        return self.open_path or self.path
 
 
 def read_ini_text(path: Path) -> str:
     """Same text as `path.read_text(encoding='utf-8')` with universal newlines, in fewer system calls."""
+    return normalize_newlines(read_raw_ini_text(path))
+
+
+def read_raw_ini_text(path: Path | str) -> str:
+    """The file decoded as UTF-8, newlines left as they are."""
     with open(path, 'rb', buffering=0) as file:
         data = file.read()
-    return data.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+    return data.decode('utf-8')
 
 
-def read_first_ini_line(path: Path, chunk_size: int = 16384) -> str | None:
+def normalize_newlines(text: str) -> str:
+    """Universal newlines: `\\r\\n` and a lone `\\r` become `\\n`."""
+    return text.replace('\r\n', '\n').replace('\r', '\n')
+
+
+def read_first_ini_line(path: Path | str, chunk_size: int = 16384) -> str | None:
     """First line that is neither empty nor a `;` comment (left-stripped), like iterating
     `path.open(encoding='utf-8')` with universal newlines, but with raw unbuffered reads."""
+    def first_line(line: bytes) -> str | None:
+        # A lone `\r` also ends a line under universal newlines
+        for piece in line.split(b'\r'):
+            text = piece.decode('utf-8').lstrip()
+            if text and not text.startswith(';'):
+                return text
+        return None
+
     fd = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0))
     try:
-        partial = b''
+        buffer = b''
         while True:
             chunk = os.read(fd, chunk_size)
-            *lines, partial = (partial + chunk).split(b'\n')
+            buffer += chunk
+            # Look at one line at a time: the answer is usually on the first line of the first chunk
+            start = 0
+            end = buffer.find(b'\n')
+            while end >= 0:
+                text = first_line(buffer[start:end])
+                if text is not None:
+                    return text
+                start = end + 1
+                end = buffer.find(b'\n', start)
+            buffer = buffer[start:]
             if not chunk:
-                lines.append(partial)
-            for line in lines:
-                # A lone `\r` also ends a line under universal newlines
-                for piece in line.split(b'\r'):
-                    text = piece.decode('utf-8').lstrip()
-                    if text and not text.startswith(';'):
-                        return text
-            if not chunk:
-                return None
+                return first_line(buffer)
     finally:
         os.close(fd)
 
@@ -157,6 +184,14 @@ class IniValidator:
 
     cache: IniValidatorCache | None = field(init=False, default=None)
 
+    # Option names and section prefix the validator reacts to (all lower case)
+    TRIGGER_OPTION = 'checktextureoverride'
+    RUN_OPTION = 'run'
+    SHADER_REGEX_PREFIX = 'shaderregex'
+
+    # (settings, prepared searches) used by `may_have_issues`, rebuilt when the settings change
+    _issue_scan: tuple | None = field(init=False, default=None, repr=False, compare=False)
+
     def __post_init__(self):
         if self.use_cache:
             self.cache = IniValidatorCache()
@@ -204,9 +239,9 @@ class IniValidator:
                         continue
                     path = dir_path_walked / entry.name
                     if entry.is_symlink():
-                        result.append(IniFile(path, os.path.realpath(path), path.stat().st_mtime))
+                        result.append(IniFile(path, os.path.realpath(path), path.stat().st_mtime, entry.path))
                     else:
-                        result.append(IniFile(path, os.path.join(real_dir, entry.name), entry.stat().st_mtime))
+                        result.append(IniFile(path, os.path.join(real_dir, entry.name), entry.stat().st_mtime, entry.path))
                 except OSError:
                     continue
             # Walk in os.walk order (top-down, listing order)
@@ -253,8 +288,7 @@ class IniValidator:
 
             # Read ini and analyze its behavior
             try:
-                ini_lines = read_ini_text(path).splitlines()
-                validation_result, parsed_ini = self.validate_ini(ini_lines)
+                validation_result, parsed_ini = self.validate_file_text(read_raw_ini_text(ini_file.readable_path))
                 if validation_result.file_issue or validation_result.line_issues:
                     validation_results[path] = (validation_result, parsed_ini)
             except Exception:
@@ -265,7 +299,23 @@ class IniValidator:
 
         return validation_results
 
+    def validate_file_text(self, text: str) -> tuple[ValidationResult, ParsedIni | None]:
+        """Same result as `validate_ini(normalize_newlines(text).splitlines())` for the text of an ini file.
+
+        Most ini files contain none of the text any issue needs: they are not split or parsed at all.
+        """
+        # Every line is a substring of the text before newlines are normalized too
+        if not self.may_have_issues(text.lower()):
+            return ValidationResult(), None
+        return self.validate_ini_lines(normalize_newlines(text).splitlines())
+
     def validate_ini(self, ini_lines: list[str]) -> tuple[ValidationResult, ParsedIni | None]:
+        if not self.may_have_issues('\n'.join(ini_lines).lower()):
+            return ValidationResult(), None
+        return self.validate_ini_lines(ini_lines)
+
+    def validate_ini_lines(self, ini_lines: list[str]) -> tuple[ValidationResult, ParsedIni | None]:
+        """`validate_ini` without the shortcut for inis that can't have issues."""
 
         # Run basic validation pass (which doesn't involve section references handling)
         validation_result, parsed_ini = self.validate_ini_text(ini_lines)
@@ -276,7 +326,7 @@ class IniValidator:
 
         # Detect global Shader RegEx based triggers
         for section_name, section in parsed_ini.sections.items():
-            if section_name.startswith('shaderregex'):
+            if section_name.startswith(self.SHADER_REGEX_PREFIX):
                 # Allow global triggers for Shader RegEx with patterns
                 pattern = parsed_ini.sections.get(f'{section_name}.pattern', None)
                 if pattern:
@@ -305,13 +355,20 @@ class IniValidator:
 
         current_section = None
 
+        # Most lines set an option nothing here reads: they are dismissed by name alone
+        base_options = {self.TRIGGER_OPTION, self.RUN_OPTION}
+        # d3dx.ini-only options of the current section, and every option name the section reacts to
+        # (None: any line may matter, e.g. option settings that aren't a plain dict)
+        section_options = None
+        reacting_options = base_options
+
         for line_id, raw_line in enumerate(ini_lines):
             line = raw_line.strip()
             # Skip empty lines or comments
-            if not line or line.startswith(';'):
+            if not line or line[0] == ';':
                 continue
             # Handle section line
-            if line.startswith('['):
+            if line[0] == '[':
                 line_lower = line.lower()
                 # Disable ini: rogue d3dx.ini found by keyword
                 for keyword in self.d3dx_ini_keywords:
@@ -324,24 +381,31 @@ class IniValidator:
                 else:
                     section_name = line_lower[1:].strip()
                 current_section = parsed_ini.sections.setdefault(section_name, Section(section_name))
+                section_options = self.d3dx_ini_option_values.get(current_section.name, None)
+                if not section_options:
+                    reacting_options = base_options
+                elif type(section_options) is dict:
+                    reacting_options = base_options | section_options.keys()
+                else:
+                    reacting_options = None
                 continue
             # Skip options before first section
             if current_section is None:
                 continue
             # Extract ini option name and value
-            try:
-                option_name, option_value = line.split('=', 1)
-            except ValueError:
+            option_name, separator, option_value = line.partition('=')
+            if not separator:
                 continue
             option_name = option_name.strip().lower()
+            if reacting_options is not None and option_name not in reacting_options:
+                continue
             option_value = option_value.strip().lower()
             # Disable ini: rogue d3dx.ini found by option values
-            section_options = self.d3dx_ini_option_values.get(current_section.name, None)
             if section_options and option_value == section_options.get(option_name, None):
                 result.file_issue = Issue(line_id, IssueType.RogueIni, f'unwanted d3dx.ini duplicate - detected by `{option_name}`')
                 return result, None
             # Handle CheckTextureOverride
-            if option_name == 'checktextureoverride' and option_value:
+            if option_name == self.TRIGGER_OPTION and option_value:
                 # Index slot triggered by CheckTextureOverride
                 current_section.triggered_slots.append((line_id, option_value))
                 # Comment ini line: CheckTextureOverride triggers slot that's already triggered by Model Importer
@@ -349,11 +413,76 @@ class IniValidator:
                     result.line_issues[line_id] = Issue(line_id, IssueType.UnwantedTrigger, option_value)
                 continue
             # Index runnable CommandList
-            if option_name == 'run' and option_value:
+            if option_name == self.RUN_OPTION and option_value:
                 current_section.command_lists.append(option_value)
                 continue
 
         return result, parsed_ini
+
+    def issue_scan(self) -> tuple | None:
+        """Searches `may_have_issues` runs, prepared once per validator settings (None: none are safe)."""
+        # Options are read with dict.get: anything else may fail on any line, so it gets no shortcut
+        if any(options and type(options) is not dict for options in self.d3dx_ini_option_values.values()):
+            return None
+        keywords = list(self.d3dx_ini_keywords)
+        option_sections = [(name, list(options or ())) for name, options in self.d3dx_ini_option_values.items()]
+        values = keywords + [name for name, _ in option_sections] + [option for _, options in option_sections for option in options]
+        triggers = list(self.unwanted_triggers)
+        values += triggers + [self.TRIGGER_OPTION, self.SHADER_REGEX_PREFIX]
+        # ASCII text found in a lowered line is also found in the lowered text holding that line
+        if not all(isinstance(value, str) and value.isascii() for value in values):
+            return None
+        key = (tuple(sorted(set(keywords))), tuple(sorted((name, tuple(sorted(options))) for name, options in option_sections)),
+               tuple(sorted(set(trigger for trigger in triggers if trigger))))
+        if self._issue_scan is None or self._issue_scan[0] != key:
+            # One regex per group of keywords sharing their first character (e.g. all `[section` keywords)
+            groups: dict[str, list[str]] = {}
+            for keyword in key[0]:
+                groups.setdefault(keyword[:1], []).append(keyword)
+            searches = []
+            for first, group in groups.items():
+                if len(group) == 1:
+                    searches.append(lambda text, keyword=group[0]: keyword in text)
+                else:
+                    rest = '|'.join(re.escape(keyword[1:]) for keyword in group)
+                    searches.append(re.compile(f'{re.escape(first)}(?:{rest})').search)
+            # `trigger = <unwanted>` as an uncommented line could hold it (a superset: line starts are checked
+            # separately, and `\\s` is what str.strip() removes, line breaks included)
+            trigger_search = None
+            if key[2]:
+                unwanted = '|'.join(map(re.escape, key[2]))
+                trigger_search = re.compile(rf'{re.escape(self.TRIGGER_OPTION)}[^\S\n]*=[^\S\n]*(?:{unwanted})(?!\S)').finditer
+            self._issue_scan = (key, (searches, [item for item in key[1] if item[1]], trigger_search))
+        return self._issue_scan[1]
+
+    def may_have_issues(self, lowered_text: str) -> bool:
+        """False only if `validate_ini` would find no issue in an ini whose every line, lowered,
+        is a substring of `lowered_text` (e.g. the whole file text, lowered).
+
+        Every check below is necessary for an issue, so a True answer only means "parse to find out".
+        """
+        scan = self.issue_scan()
+        if scan is None:
+            return True
+        keyword_searches, option_sections, trigger_search = scan
+        # Rogue d3dx.ini: a section line starting with a keyword
+        for search in keyword_searches:
+            if search(lowered_text):
+                return True
+        # Rogue d3dx.ini: a d3dx.ini-only option in its section
+        for section_name, option_names in option_sections:
+            if section_name in lowered_text and any(name in lowered_text for name in option_names):
+                return True
+        if self.TRIGGER_OPTION not in lowered_text:
+            return False
+        # Unwanted trigger: the option must start its line (after whitespace), so commented ones don't count
+        if trigger_search is not None:
+            for match in trigger_search(lowered_text):
+                start = match.start()
+                if start == 0 or lowered_text[start - 1].isspace():
+                    return True
+        # Global trigger: needs a Shader RegEx section
+        return self.SHADER_REGEX_PREFIX in lowered_text
 
     @staticmethod
     def should_exclude(path: Path, patterns: list[str]) -> bool:
@@ -370,7 +499,7 @@ class IniValidator:
             path = ini_file.path
             try:
                 # Only the first non-empty and non-comment line can declare the namespace
-                stripped_line = read_first_ini_line(path)
+                stripped_line = read_first_ini_line(ini_file.readable_path)
                 if stripped_line and stripped_line.lower().startswith("namespace"):
                     parts = stripped_line.split("=", 1)
                     if len(parts) == 2:
