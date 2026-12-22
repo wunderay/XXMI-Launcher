@@ -226,6 +226,10 @@ class DevelopmentReleaseTests(unittest.TestCase):
                 with self.assertRaises(OSError):
                     release.deploy(self.importer, assert_idle=lambda: None)
             self.assertTrue(release.deployed)
+            from core.prepared_release import _write_json
+            older = {key: value for key, value in release.selection().items() if key != 'deployed'}
+            _write_json(release.selection_path, older)   # recorded by an earlier launcher
+            self.assertTrue(release.deployed)
 
     def test_every_listed_build_is_accepted_from_its_stored_package(self):
         from core.fork_builds import FORK_BUILDS

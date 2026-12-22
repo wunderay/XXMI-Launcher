@@ -1,8 +1,8 @@
 # XXMI Launcher status
 
 - [x] Ported the prepared-loading DLL patches to XXMI Libs v1.4.6 (`tools/PreparedLoading/native-1.4.6.patch`). Build `73df9d35cc4d` passed every native Windows fixture; the runtime fixture passed 5 of 5 repeats. Fixed a watcher race that made prepared resources look changed (failed 4 of 5 before).
-- [x] The launcher accepts fork DLL builds whose hashes are in `core/fork_builds.py` (importer settings > Fork XXMI DLL). Publisher checks are unchanged. Known limits: other importers cannot launch while a build is selected, and `background-reload.patch` still targets v1.2.2.
-- [ ] Try build `73df9d35cc4d` in game and compare loading and frame times with the original v1.4.6 DLL. The settings button is untested on Windows; no speedup is proven.
+- [x] The launcher accepts fork DLL builds whose hashes are in `core/fork_builds.py` (importer settings > Fork XXMI DLL). Publisher checks are unchanged. `tests/test_launcher_fork_build_flow.py` clicks through refusal, installation, cancelling and rollback in the real window; it passed on Windows. Known limits: other importers cannot launch while a build is selected, rollback after a launch puts back the whole `d3dx.ini` saved at selection (the dialog says so), and `background-reload.patch` still targets v1.2.2.
+- [ ] Try build `73df9d35cc4d` in game and compare loading and frame times with the original v1.4.6 DLL. No speedup is proven.
 - [ ] Next native build: signal the watch event when `Arm` fails in `ChangeMonitor.cpp`, so a dying watch can never read as unchanged (review finding, not reproduced).
 - [x] Download inbox watches a user-selected folder and atomically installs stable ZZMI ZIPs. Known override overlaps install disabled.
 - [ ] Verify in-game switching on Windows against one refresh interval, at most 16.67 ms at 60 FPS. Measure input-to-complete-model time and the affected frame intervals independently. The live 40-second capture had six intervals above 100 ms and peaked at 550.51 ms. It did not label individual switches.

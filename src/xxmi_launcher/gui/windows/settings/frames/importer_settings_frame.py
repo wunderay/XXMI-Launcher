@@ -579,7 +579,7 @@ class ModelImporterSettingsFrame(SettingsContentFrame):
                 return
             selection = package.development_release.selection()
             deployed = package.development_release.deployed
-            effect = ('Rollback restores prior libraries and managed configuration.' if deployed else
+            effect = ('Rollback restores the prior libraries and the d3dx.ini saved when this build was selected; later edits to that file are lost.' if deployed else
                       'It has not been deployed yet, so rollback only clears the selection and changes no game files.')
             requested = Events.Call(Events.Application.ShowInfo(
                 title='Development package pin',

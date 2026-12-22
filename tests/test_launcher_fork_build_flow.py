@@ -1,11 +1,11 @@
 """Install and roll back the fork's own DLL by clicking through the real launcher window.
 
 XXMI_GUI_PICTURES=<folder> also saves a picture of every step and an animation of all of them.
-XXMI_GUI_SOURCE=<checkout> starts that checkout instead and only photographs its settings page.
 Without Windows it runs under Xvfb with the start-up benchmark's stubs when XXMI_GUI_PICTURES is set.
-Two boundaries are replaced: the system's file chooser, and the publisher's signature on the
-installed libraries: an earlier build of this fork stands in for the original DLL, and the two
-companions are inert. The fork DLL being installed and its pinned hashes are the real ones.
+Replaced: the system's file chooser, the update check and network, and the publisher's signature
+on the installed libraries, where an earlier build of this fork stands in for the original DLL and
+the two companions are inert. The game launch stops after the library step; no game is started.
+The fork DLL being installed and its pinned hashes are the real ones.
 """
 import json
 import os
@@ -19,7 +19,7 @@ from pathlib import Path
 REPOSITORY = Path(__file__).resolve().parents[1]
 
 DRIVER = r'''
-import hashlib, traceback
+import hashlib, traceback, types
 from tkinter import TclError
 from PIL import ImageGrab
 import core.application as A
@@ -38,7 +38,7 @@ A.Application.auto_update = lambda self, *a, **k: None   # network, excluded
 job = json.loads(os.environ['XXMI_FORK_FLOW'])
 pictures = Path(job['pictures']) if job['pictures'] else None
 importer = Path(job['importer'])
-frames, seen = [], []
+frames, seen, texts = [], [], []
 
 
 def descend(widget):
@@ -78,7 +78,7 @@ def drive(window):
             yield
         return widget
 
-    def message(title, name=None):
+    def message(title, text, name=None):
         def shown():
             frame = window.message_frame
             heading = frame and getattr(frame, 'message_title', None)
@@ -89,6 +89,7 @@ def drive(window):
         for _ in range(6):
             yield
         seen.append(title)
+        assert text in texts[-1], texts[-1]
         if name:
             shoot(name)
 
@@ -113,22 +114,20 @@ def drive(window):
     for _ in range(6):
         yield
     shoot('1-settings')
-    if job['settings_only']:
-        return
     original = (importer / 'd3d11.dll').read_bytes()
 
     install = yield from wait('OptionWidgetValueButton', 'Install from ZIP...')
     import gui.windows.settings.frames.importer_settings_frame as settings
     settings.filedialog.askopenfilename = lambda **options: job['altered']
     window.after(1, install.invoke)
-    yield from message('XXMI libraries operation refused', '2-altered-dll-refused')
+    yield from message('XXMI libraries operation refused', 'not a fork build known', '2-altered-dll-refused')
     assert not Launcher.xxmi_injector.development_release.selected
     yield from answer(True)
 
     settings.filedialog.askopenfilename = lambda **options: job['archive']
     install = yield from wait('OptionWidgetValueButton', 'Install from ZIP...')
     window.after(1, install.invoke)
-    yield from message('Fork XXMI DLL selected', '3-installed')
+    yield from message('Fork XXMI DLL selected', 'next game launch', '3-installed')
     release = Launcher.xxmi_injector.development_release
     assert release.selected and (importer / 'd3d11.dll').read_bytes() == original
     yield from answer(True)
@@ -137,26 +136,27 @@ def drive(window):
     (importer / 'd3dx.ini').write_bytes(b'[Loader]\n; edited after selection\n')
     status = yield from wait('OptionWidgetValueButton', 'Status and rollback')
     window.after(1, status.invoke)
-    yield from message('Development package pin')
+    yield from message('Development package pin', 'has not been deployed yet')
     yield from answer(True)
-    yield from message('Development package rolled back', '4-cancelled')
+    yield from message('Development package rolled back', 'No game files were changed', '4-cancelled')
     assert not release.selected and b'edited' in (importer / 'd3dx.ini').read_bytes()
     yield from answer(True)
     install = yield from wait('OptionWidgetValueButton', 'Install from ZIP...')
     window.after(1, install.invoke)
-    yield from message('Fork XXMI DLL selected')
+    yield from message('Fork XXMI DLL selected', 'next game launch')
     yield from answer(True)
 
-    release.deploy(importer, assert_idle=lambda: None)   # what the next game launch does
+    # The launcher's own library step of the next game launch
+    Launcher.xxmi_injector.run_pre_launch(types.SimpleNamespace(process_name='XXMI fixture game.exe'))
     deployed = hashlib.sha256((importer / 'd3d11.dll').read_bytes()).hexdigest()
     assert deployed == job['dll_sha256'], deployed
 
     status = yield from wait('OptionWidgetValueButton', 'Status and rollback')
     shoot()
     window.after(1, status.invoke)
-    yield from message('Development package pin', '5-status')
+    yield from message('Development package pin', 'later edits to that file are lost', '5-status')
     yield from answer(True)
-    yield from message('Development package rolled back', '6-rolled-back')
+    yield from message('Development package rolled back', 'restored and verified', '6-rolled-back')
     assert not release.selected and (importer / 'd3d11.dll').read_bytes() == original
     yield from answer(True)
     yield from wait('OptionWidgetValueButton', 'Install from ZIP...')
@@ -165,7 +165,7 @@ def drive(window):
 
 def driven_open(self, *a, **k):
     security = Launcher.xxmi_injector.security
-    getattr(security, 'publisher', security).verify = lambda signature, data: signature == 'fixture ' + hashlib.sha256(data).hexdigest()
+    security.publisher.verify = lambda signature, data: signature == 'fixture ' + hashlib.sha256(data).hexdigest()
     steps = drive(self)
     deadline = time.monotonic() + 60
 
@@ -203,6 +203,15 @@ def fatal(title=None, message=None, **options):   # app.py's own box for a faile
 
 import tkinter.messagebox
 tkinter.messagebox.showerror = fatal
+show_messagebox = MW.MainWindow.show_messagebox
+
+
+def recorded_messagebox(self, event=None, **options):
+    texts.append(str(event.message))
+    return show_messagebox(self, event, **options)
+
+
+MW.MainWindow.show_messagebox = recorded_messagebox
 MW.MainWindow.open = driven_open
 sys.argv = [os.path.join(app_dir, 'app.py')]
 runpy.run_path(sys.argv[0], run_name='__main__')
@@ -222,16 +231,15 @@ class ForkBuildFlowTests(unittest.TestCase):
         setup, marker, _ = CHILD.partition('# --- Image work counters')
         self.assertTrue(marker)
 
-        source = Path(os.environ.get('XXMI_GUI_SOURCE') or REPOSITORY).resolve()
         pictures = os.environ.get('XXMI_GUI_PICTURES')
         if pictures:
             Path(pictures).mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='xxmi-fork-flow-', ignore_cleanup_errors=True) as work:
             root = Path(work).resolve()
-            shutil.copytree(source / 'src/xxmi_launcher', root / 'src/xxmi_launcher',
+            shutil.copytree(REPOSITORY / 'src/xxmi_launcher', root / 'src/xxmi_launcher',
                             ignore=shutil.ignore_patterns('__pycache__'))
             for folder in ('Locale', 'Themes'):
-                shutil.copytree(source / folder, root / folder)
+                shutil.copytree(REPOSITORY / folder, root / folder)
 
             def sign(data):
                 return 'fixture ' + hashlib.sha256(data).hexdigest()
@@ -262,7 +270,7 @@ class ForkBuildFlowTests(unittest.TestCase):
                 changed.writestr('d3d11.dll', real.read('d3d11.dll')[:-1] + b'!')
                 changed.writestr('PreparationCapabilities.json', real.read('PreparationCapabilities.json'))
             job = dict(pictures=pictures and str(Path(pictures).resolve()), importer=str(importer), archive=str(archive),
-                       altered=str(altered), dll_sha256=build.dll_sha256, settings_only=source != REPOSITORY)
+                       altered=str(altered), dll_sha256=build.dll_sha256)
             child = root / 'flow.py'
             child.write_text(setup + DRIVER, encoding='utf-8')
             result = subprocess.run(
@@ -274,11 +282,10 @@ class ForkBuildFlowTests(unittest.TestCase):
             self.assertIsNotNone(line, result.stdout[-2000:] + result.stderr[-4000:])
             flow = json.loads(line[5:])
             self.assertIsNone(flow['error'], flow['error'])
-            if not job['settings_only']:
-                self.assertEqual(flow['seen'], [
-                    'XXMI libraries operation refused', 'Fork XXMI DLL selected',
-                    'Development package pin', 'Development package rolled back', 'Fork XXMI DLL selected',
-                    'Development package pin', 'Development package rolled back'])
+            self.assertEqual(flow['seen'], [
+                'XXMI libraries operation refused', 'Fork XXMI DLL selected',
+                'Development package pin', 'Development package rolled back', 'Fork XXMI DLL selected',
+                'Development package pin', 'Development package rolled back'])
 
 
 if __name__ == '__main__':
