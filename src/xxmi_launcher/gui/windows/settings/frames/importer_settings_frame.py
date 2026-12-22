@@ -578,15 +578,20 @@ class ModelImporterSettingsFrame(SettingsContentFrame):
                         confirm_text='Close', modal=True))
                 return
             selection = package.development_release.selection()
+            deployed = package.development_release.deployed
+            effect = ('Rollback restores prior libraries and managed configuration.' if deployed else
+                      'It has not been deployed yet, so rollback only clears the selection and changes no game files.')
             requested = Events.Call(Events.Application.ShowInfo(
                 title='Development package pin',
-                message=f"Version: {selection['version']}\nStage: {selection['stage']}\nArchive SHA256: {selection['archive_sha256']}\nImporter: {selection['importer']}\n\nRollback restores prior libraries and managed configuration. Mods remain untouched. Stop the game before rollback.",
+                message=f"Version: {selection['version']}\nStage: {selection['stage']}\nArchive SHA256: {selection['archive_sha256']}\nImporter: {selection['importer']}\n\n{effect} Mods remain untouched. Stop the game before rollback.",
                 confirm_text='Roll back', cancel_text='Close', modal=True,
             ))
             if requested:
                 package.rollback_development_package()
                 Events.Call(Events.Application.ShowInfo(title='Development package rolled back',
-                    message='Prior libraries and managed configuration were restored and verified. Ordinary authenticated XXMI updates are enabled.',
+                    message=('Prior libraries and managed configuration were restored and verified.' if deployed else
+                             'The selection was cleared. No game files were changed.')
+                             + ' Ordinary authenticated XXMI updates are enabled.',
                     confirm_text='Close', modal=True))
         except Exception as error:
             self._development_error(error)

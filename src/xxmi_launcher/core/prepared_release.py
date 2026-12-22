@@ -667,11 +667,18 @@ class DevelopmentRelease:
             if ({item.name for item in pinned.iterdir()} != set(payload) or
                     any((pinned / name).read_bytes() != value for name, value in payload.items())):
                 raise ValueError('Pinned development package differs from authenticated archive')
-            _write_json(self.selection_path, dict(archive_sha256=digest, version=version, stage=stage, hashes=hashes, importer=str(importer.resolve())))
+            _write_json(self.selection_path, dict(archive_sha256=digest, version=version, stage=stage, hashes=hashes,
+                                                  importer=str(importer.resolve()), deployed=False))
         return capability
 
     def selection(self):
         return _read_json(self.selection_path)
+
+    @property
+    def deployed(self):
+        """Whether the selection may have replaced importer files; selections
+        made before this was recorded count as deployed."""
+        return self.selection().get('deployed', True)
 
     def resolve(self, importer: Path | None = None):
         value = self.selection()
@@ -723,6 +730,8 @@ class DevelopmentRelease:
         """Caller must prove the target process is stopped; no Mods paths are accepted."""
         assert_idle()
         backup = self.root / ('rollback-' + _digest(str(importer.resolve()).encode()))
+        if self.selected and not self.deployed:
+            return backup  # Nothing was replaced; the user may have edited the files since.
         metadata = _read_json(backup / 'snapshot.json')
         contents = {}
         if set(metadata) != set(SNAPSHOT_FILES):
@@ -766,5 +775,7 @@ class DevelopmentRelease:
         marker = json.loads(payload[CAPABILITY_FILE])
         if marker['dll_sha256'] != _digest(payload['d3d11.dll']):
             raise ValueError('Development deployment DLL identity mismatch')
+        assert_idle()
+        _write_json(self.selection_path, dict(selection, deployed=True))
         _replace_set(importer, {name: payload[name] for name in SNAPSHOT_FILES if name.endswith('.dll')}, assert_idle)
         return {name: manifest['signatures'][name] for name in SNAPSHOT_FILES if name.endswith('.dll')}

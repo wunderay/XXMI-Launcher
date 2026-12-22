@@ -78,7 +78,7 @@ def drive(window):
             yield
         return widget
 
-    def message(title, name):
+    def message(title, name=None):
         def shown():
             frame = window.message_frame
             heading = frame and getattr(frame, 'message_title', None)
@@ -89,7 +89,8 @@ def drive(window):
         for _ in range(6):
             yield
         seen.append(title)
-        shoot(name)
+        if name:
+            shoot(name)
 
     def answer(confirm):
         frame = window.message_frame
@@ -132,6 +133,20 @@ def drive(window):
     assert release.selected and (importer / 'd3d11.dll').read_bytes() == original
     yield from answer(True)
 
+    # Cancelled before any launch: edits made since stay
+    (importer / 'd3dx.ini').write_bytes(b'[Loader]\n; edited after selection\n')
+    status = yield from wait('OptionWidgetValueButton', 'Status and rollback')
+    window.after(1, status.invoke)
+    yield from message('Development package pin')
+    yield from answer(True)
+    yield from message('Development package rolled back', '4-cancelled')
+    assert not release.selected and b'edited' in (importer / 'd3dx.ini').read_bytes()
+    yield from answer(True)
+    install = yield from wait('OptionWidgetValueButton', 'Install from ZIP...')
+    window.after(1, install.invoke)
+    yield from message('Fork XXMI DLL selected')
+    yield from answer(True)
+
     release.deploy(importer, assert_idle=lambda: None)   # what the next game launch does
     deployed = hashlib.sha256((importer / 'd3d11.dll').read_bytes()).hexdigest()
     assert deployed == job['dll_sha256'], deployed
@@ -139,9 +154,9 @@ def drive(window):
     status = yield from wait('OptionWidgetValueButton', 'Status and rollback')
     shoot()
     window.after(1, status.invoke)
-    yield from message('Development package pin', '4-status')
+    yield from message('Development package pin', '5-status')
     yield from answer(True)
-    yield from message('Development package rolled back', '5-rolled-back')
+    yield from message('Development package rolled back', '6-rolled-back')
     assert not release.selected and (importer / 'd3d11.dll').read_bytes() == original
     yield from answer(True)
     yield from wait('OptionWidgetValueButton', 'Install from ZIP...')
@@ -262,6 +277,7 @@ class ForkBuildFlowTests(unittest.TestCase):
             if not job['settings_only']:
                 self.assertEqual(flow['seen'], [
                     'XXMI libraries operation refused', 'Fork XXMI DLL selected',
+                    'Development package pin', 'Development package rolled back', 'Fork XXMI DLL selected',
                     'Development package pin', 'Development package rolled back'])
 
 

@@ -205,6 +205,28 @@ class DevelopmentReleaseTests(unittest.TestCase):
             release.rollback(self.importer, assert_idle=lambda: None)
         self.assertEqual((self.importer / 'd3d11.dll').read_bytes(), self.old_dll)
 
+    def test_clearing_a_never_deployed_selection_keeps_later_edits(self):
+        from unittest.mock import patch
+        archive, build = self.fork_archive()
+        release, upstream = self.fork_release()
+        config = self.importer / 'd3dx.ini'
+        def busy():
+            raise ValueError('Stop the game')
+        with patch('core.fork_builds.FORK_BUILDS', (build,)):
+            release.snapshot(self.importer, self.prior)
+            release.select_fork(archive, upstream, importer=self.importer)
+            config.write_bytes(b'edited after selection')
+            with self.assertRaisesRegex(ValueError, 'Stop the game'):
+                release.deploy(self.importer, assert_idle=busy)   # a refused launch replaces nothing
+            release.rollback(self.importer, assert_idle=lambda: None)
+            self.assertEqual(config.read_bytes(), b'edited after selection')
+            self.assertEqual((self.importer / 'd3d11.dll').read_bytes(), self.old_dll)
+            # Once replacement has begun, even interrupted, rollback restores everything.
+            with patch('core.prepared_release._replace_set', side_effect=OSError('interrupted')):
+                with self.assertRaises(OSError):
+                    release.deploy(self.importer, assert_idle=lambda: None)
+            self.assertTrue(release.deployed)
+
     def test_every_listed_build_is_accepted_from_its_stored_package(self):
         from core.fork_builds import FORK_BUILDS
         builds = Path(__file__).parents[1] / 'development-builds/prepared-loading'
@@ -257,7 +279,7 @@ class DevelopmentReleaseTests(unittest.TestCase):
         with patch('core.fork_builds.FORK_BUILDS', (build,)):
             release.snapshot(self.importer, self.prior)
             release.select_fork(archive, upstream, importer=self.importer)
-        (self.importer / 'd3d11.dll').write_bytes(b'fork built DLL fixture')
+            release.deploy(self.importer, assert_idle=lambda: None)
         record = dict(kind='managed_file_transaction', installation=None, targets={'d3d11.dll': 'x'})
         for foreign in ({**record, 'installation': {}}, {**record, 'kind': 'other'},
                         {**record, 'targets': {'Manifest.json': 'x'}}):
