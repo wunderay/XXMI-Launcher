@@ -141,3 +141,17 @@ jobs:
           $env:TMP = $fixtureTemp
           & ./launcher/tools/PreparedLoading/build-native.ps1 -NativeSource ./native -OutputDirectory ./work/prepared-build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Keep the built DLL package and fixture logs
+        # Only for manual builds: the DLL must be retrievable to pin its hash in core/fork_builds.py
+        if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: xxmi-fork-dll
+          retention-days: 14
+          path: |
+            work/prepared-build/*.zip
+            work/prepared-build/*.json
+            work/prepared-build/*.log
+            work/prepared-build/SHA256SUMS
+            work/prepared-build/bin/d3d11.*
+          if-no-files-found: warn
