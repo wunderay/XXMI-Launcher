@@ -199,7 +199,7 @@ Run-NativeTest -Name 'gpu_device' -Sources @(
 if (Test-Path -LiteralPath (Join-Path $bin 'd3d11.dll')) {
     $fixtureBin = Join-Path $out 'native-fixture\bin'
     New-Item -ItemType Directory -Force $fixtureBin | Out-Null
-    $fixtureArgs = @((Join-Path $native 'StereovisionHacks.sln'), '/m', '/t:Rebuild',
+    $fixtureArgs = @((Join-Path $native 'StereovisionHacks.sln'), '/m', '/t:Build',
         '/p:SkipVcpkgRestore=true', '/p:SkipVersionHeaderGeneration=true',
         '/p:Configuration=Zip Release', '/p:Platform=x64',
         "/p:OutDir=$fixtureBin\", '/p:ModLoadingTestHooks=true',

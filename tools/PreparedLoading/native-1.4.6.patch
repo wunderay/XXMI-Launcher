@@ -5792,10 +5792,10 @@ index 0000000000000000000000000000000000000000..acf7cb7aa75d9346ee6f70ea0c6e4473
 +}
 diff --git a/DirectX11/ModLoading/ChangeMonitor.cpp b/DirectX11/ModLoading/ChangeMonitor.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..521aec0433bc18f898182829342d9e4a95641a55
+index 0000000000000000000000000000000000000000..7acfb6a739eee1a9fcca9b0530086949dbb7b2aa
 --- /dev/null
 +++ b/DirectX11/ModLoading/ChangeMonitor.cpp
-@@ -0,0 +1,384 @@
+@@ -0,0 +1,396 @@
 +#include "ChangeMonitor.h"
 +#include <atomic>
 +#include <chrono>
@@ -5820,6 +5820,7 @@ index 0000000000000000000000000000000000000000..521aec0433bc18f898182829342d9e4a
 +std::atomic<size_t> watchCount{0};
 +struct Watch {
 +	HANDLE file = INVALID_HANDLE_VALUE;
++	std::shared_ptr<void> event; // Shared with readers, which may outlive this watch.
 +	OVERLAPPED operation = {};
 +	alignas(DWORD) unsigned char buffer[32768];
 +	std::wstring directory;
@@ -5830,8 +5831,6 @@ index 0000000000000000000000000000000000000000..521aec0433bc18f898182829342d9e4a
 +	{
 +		if (file != INVALID_HANDLE_VALUE)
 +			CloseHandle(file);
-+		if (operation.hEvent)
-+			CloseHandle(operation.hEvent);
 +		--watchCount;
 +	}
 +};
@@ -5898,6 +5897,8 @@ index 0000000000000000000000000000000000000000..521aec0433bc18f898182829342d9e4a
 +	watch->target = target;
 +	watch->parent = parent;
 +	watch->operation.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
++	if (watch->operation.hEvent)
++		watch->event.reset(watch->operation.hEvent, CloseHandle);
 +	watch->file = CreateFileW(directory.c_str(), FILE_LIST_DIRECTORY,
 +		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
 +		FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
@@ -5949,9 +5950,11 @@ index 0000000000000000000000000000000000000000..521aec0433bc18f898182829342d9e4a
 +	explicit Impl(ChangeOptions options) : state(options) {}
 +	ChangeReconciler state;
 +	std::atomic<bool> stopping{false}, watching{false};
++	// Held only to swap watchEvents or rearm one watch, never while draining or
++	// opening: readers on the render thread wait on it.
 +	std::mutex watchMutex;
 +#ifdef _WIN32
-+	std::vector<HANDLE> watchEvents;
++	std::vector<std::shared_ptr<void>> watchEvents;
 +#endif
 +	std::thread worker;
 +	Callback callback;
@@ -5979,7 +5982,6 @@ index 0000000000000000000000000000000000000000..521aec0433bc18f898182829342d9e4a
 +#endif
 +		while (!stopping.load()) {
 +#ifdef _WIN32
-+			std::unique_lock<std::mutex> watchLock(watchMutex);
 +			const auto now = Now();
 +			if (now >= retryAt) {
 +				retryAt = now + 1000;
@@ -6053,23 +6055,33 @@ index 0000000000000000000000000000000000000000..521aec0433bc18f898182829342d9e4a
 +					}
 +					if (replaced)
 +						CloseWatch(root.tree);
-+					if (!Arm(*ptr)) {
++					// The event stays signalled until here, after Notify changed the
++					// token, so a reader sees one or the other throughout.
++					bool armed;
++					{
++						std::lock_guard<std::mutex> guard(watchMutex);
++						armed = Arm(*ptr);
++					}
++					if (!armed) {
 +						state.Notify(ChangeKind::Unsupported, root.root, Now());
 +						CloseWatch(ptr);
 +					}
 +				}
 +			}
-+			watchEvents.clear();
++			std::vector<std::shared_ptr<void>> events;
 +			bool complete = !roots.empty();
 +			for (const auto& root : roots) {
 +				complete = complete && root.tree && (root.parent.empty() || root.ancestor);
 +				if (root.tree)
-+					watchEvents.push_back(root.tree->operation.hEvent);
++					events.push_back(root.tree->event);
 +				if (root.ancestor)
-+					watchEvents.push_back(root.ancestor->operation.hEvent);
++					events.push_back(root.ancestor->event);
 +			}
-+			watching.store(complete);
-+			watchLock.unlock();
++			{
++				std::lock_guard<std::mutex> guard(watchMutex);
++				watchEvents.swap(events);
++				watching.store(complete);
++			}
 +#else
 +			watching.store(true);
 +#endif
@@ -6124,10 +6136,10 @@ index 0000000000000000000000000000000000000000..521aec0433bc18f898182829342d9e4a
 +#ifdef _WIN32
 +	// A completed native event invalidates cache hits immediately, including
 +	// the interval before the notification worker updates the generation token.
-+	std::unique_lock<std::mutex> lock(impl_->watchMutex, std::try_to_lock);
-+	if (!lock.owns_lock() || !impl_->watching.load()) return false;
-+	for (const auto event : impl_->watchEvents)
-+		if (WaitForSingleObject(event, 0) != WAIT_TIMEOUT) return false;
++	std::lock_guard<std::mutex> lock(impl_->watchMutex);
++	if (!impl_->watching.load()) return false;
++	for (const auto& event : impl_->watchEvents)
++		if (WaitForSingleObject(event.get(), 0) != WAIT_TIMEOUT) return false;
 +#endif
 +	return impl_->state.IsCurrent(token);
 +}
@@ -6139,8 +6151,8 @@ index 0000000000000000000000000000000000000000..521aec0433bc18f898182829342d9e4a
 +	std::unique_lock<std::mutex> lock(impl_->watchMutex, std::try_to_lock);
 +	if (!lock.owns_lock() || !impl_->watching.load())
 +		return false;
-+	for (const auto event : impl_->watchEvents)
-+		if (WaitForSingleObject(event, 0) != WAIT_TIMEOUT)
++	for (const auto& event : impl_->watchEvents)
++		if (WaitForSingleObject(event.get(), 0) != WAIT_TIMEOUT)
 +			return false;
 +#endif
 +	return impl_->state.CommitIfCurrent(token, publish);
@@ -19755,10 +19767,10 @@ index 0000000000000000000000000000000000000000..5631c7fe3e221ca17fbdc00642fcbc41
 +for previously unknown INIs inside newly renamed-in directories.
 diff --git a/tests/preparation_changes/change_monitor_windows_test.cpp b/tests/preparation_changes/change_monitor_windows_test.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..b9a0eb24cfce7ac710c351822ff4c18340f8e581
+index 0000000000000000000000000000000000000000..68e4f83b00c8a921a8f54859dc6ff6673efaa247
 --- /dev/null
 +++ b/tests/preparation_changes/change_monitor_windows_test.cpp
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,196 @@
 +// Actual Windows filesystem smoke fixture. No game/process interaction.
 +#ifndef _WIN32
 +#error This fixture requires Windows and the Windows SDK.
@@ -19873,6 +19885,14 @@ index 0000000000000000000000000000000000000000..b9a0eb24cfce7ac710c351822ff4c183
 +        Require(monitor.WaitUntilWatching(5000), "native watches armed before source proof");
 +        queue->WaitAfter(0, "initial watch attachment"); queue->Quiet();
 +        Require(!queue->Latest().iniChanged, "initial successful arm preserves asset preparation eligibility");
++        // Polling an unchanged tree is not a change: a reader that catches the
++        // worker mid-poll must not discard resources that are already prepared.
++        const auto idle = queue->Latest().token;
++        const auto idleEnd = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
++        size_t checks = 0, stale = 0;
++        for (; std::chrono::steady_clock::now() < idleEnd; ++checks) stale += !monitor.IsCurrent(idle);
++        std::cout << "idle source checks: " << checks << ", falsely stale: " << stale << '\n';
++        Require(!stale, "an unchanged tree stays current");
 +        auto siblingBefore = queue->Count();
 +        const auto unrelated = temp.path + L"\\launcher-config.tmp";
 +        Write(unrelated, "temporary launcher settings");
@@ -19925,8 +19945,8 @@ index 0000000000000000000000000000000000000000..b9a0eb24cfce7ac710c351822ff4c183
 +        request = queue->Latest(); Require(monitor.IsCurrent(request.token), "replacement token current");
 +        before = queue->Count(); Write(old + L"\\retired.bin", "OLD!");
 +        std::this_thread::sleep_for(std::chrono::milliseconds(700));
-+        // IsCurrent deliberately fails while the worker owns its try-lock or
-+        // drains an unrelated parent notification. Allow that bounded interval.
++        // IsCurrent deliberately fails while the worker drains an unrelated
++        // parent notification. Allow that bounded interval.
 +        const auto quietDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
 +        bool current = monitor.IsCurrent(request.token);
 +        while (!current && std::chrono::steady_clock::now() < quietDeadline) {
