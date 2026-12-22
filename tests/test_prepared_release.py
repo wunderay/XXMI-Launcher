@@ -205,11 +205,20 @@ class DevelopmentReleaseTests(unittest.TestCase):
             release.rollback(self.importer, assert_idle=lambda: None)
         self.assertEqual((self.importer / 'd3d11.dll').read_bytes(), self.old_dll)
 
+    def test_every_listed_build_is_accepted_from_its_stored_package(self):
+        from core.fork_builds import FORK_BUILDS
+        builds = Path(__file__).parents[1] / 'development-builds/prepared-loading'
+        release, upstream = self.fork_release()
+        self.assertTrue(FORK_BUILDS)
+        for build in FORK_BUILDS:
+            package, = (builds / build.dll_sha256[:12]).glob('*.zip')
+            self.assertTrue(release.select_fork(package, upstream, importer=self.importer).supported)
+
     def test_unlisted_altered_or_mixed_fork_files_are_refused(self):
         from unittest.mock import patch
         archive, build = self.fork_archive()
         release, upstream = self.fork_release()
-        with self.assertRaisesRegex(ValueError, 'not a fork build known'):
+        with patch('core.fork_builds.FORK_BUILDS', ()), self.assertRaisesRegex(ValueError, 'not a fork build known'):
             release.select_fork(archive, upstream, importer=self.importer)
         with patch('core.fork_builds.FORK_BUILDS', (build,)):
             altered, _ = self.fork_archive(**{'d3d11.dll': b'altered DLL'})
@@ -227,6 +236,12 @@ class DevelopmentReleaseTests(unittest.TestCase):
             zipfile.ZipFile(empty, 'w').close()
             with self.assertRaisesRegex(ValueError, 'missing or repeated'):
                 release.select_fork(empty, upstream, importer=self.importer)
+            repeated, _ = self.fork_archive()
+            with zipfile.ZipFile(repeated, 'a') as package, self.assertWarns(UserWarning):
+                package.writestr('d3d11.dll', b'second DLL')
+            with self.assertRaisesRegex(ValueError, 'missing or repeated'):
+                release.select_fork(repeated, upstream, importer=self.importer)
+            archive, _ = self.fork_archive()
             with patch.object(zipfile.ZipFile, 'getinfo', return_value=zipfile.ZipInfo()) as info:
                 info.return_value.file_size = 64 * 1024 * 1024 + 1
                 with self.assertRaisesRegex(ValueError, 'too large'):

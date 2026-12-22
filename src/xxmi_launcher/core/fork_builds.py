@@ -19,7 +19,12 @@ class ForkBuild:
 
 
 # Add a build only after its native fixtures passed on Windows.
-FORK_BUILDS: tuple[ForkBuild, ...] = ()
+FORK_BUILDS: tuple[ForkBuild, ...] = (
+    # XXMI Libs v1.4.6 with prepared loading; development-builds/prepared-loading/73df9d35cc4d
+    ForkBuild('1.4.6-prepared.1',
+              '73df9d35cc4d600fbd4dbf187be2e525770f0621a1ec195d587fc1ad1e542b72',
+              '02dc95ddf6f953911339bcfe922d965dc83330c26b5e1b7d2678656cc7bdfcea'),
+)
 
 
 def digest(data) -> str:
