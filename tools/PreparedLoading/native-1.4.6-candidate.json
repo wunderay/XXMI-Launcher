@@ -1,0 +1,9 @@
+{
+  "purpose": "Prepared loading ported to XXMI Libs v1.4.6 for fork builds; real-game compatibility and performance remain unqualified",
+  "native_base": "eee4e2afae0c3b1fd2950572a59e23d6309f7c1d",
+  "native_base_tag": "v1.4.6",
+  "package_version": "1.4.6-prepared.1",
+  "native_tree": "f2e6d6eb3eeebe7996ddef2f0fb38c6ea4f3c8d7",
+  "patch": "native-1.4.6.patch",
+  "patch_sha256": "034789665e8f98407b52800e146de9e131c056ec62f8c608ec0c0ecb42a50594"
+}
