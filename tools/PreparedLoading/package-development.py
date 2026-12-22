@@ -35,9 +35,11 @@ def main() -> None:
     # git apply adds new source files as untracked files. Include both tracked
     # and untracked nonignored files, while excluding build products by the
     # upstream ignore rules. Never archive .git or files outside this checkout.
-    paths = subprocess.check_output([
-        'git', '-C', str(native), 'ls-files', '-z', '--cached', '--others', '--exclude-standard',
-    ]).split(b'\0')
+    # Submodule sources are listed file by file; Git cannot combine that with
+    # the listing of untracked files, so ask twice.
+    paths = [path for listing in (('--cached', '--recurse-submodules'), ('--others', '--exclude-standard'))
+             for path in subprocess.check_output(
+                 ['git', '-C', str(native), 'ls-files', '-z', *listing]).split(b'\0')]
     source = build / 'corresponding-source.zip'
     source_count = 0
     version_header = native / 'version.generated.h'

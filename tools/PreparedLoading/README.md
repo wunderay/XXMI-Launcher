@@ -17,22 +17,26 @@ parser/runtime exports are built in a separate fixture DLL and checked absent
 from the packaged production DLL.
 
 The build script disables deployment events. This archive has no installer and
-does not modify a game, an active DLL or launcher trust settings. Its capability
-metadata is deliberately unsigned: launcher controls remain unavailable until
-the existing authorized package signer signs the exact metadata and includes
-it in a supported development package. Do not weaken package verification to
-enable this build.
+does not modify a game, an active DLL or launcher trust settings. The launcher keeps
+the upstream publisher key for upstream packages. It accepts this unsigned build
+only when the SHA256 of both `d3d11.dll` and `PreparationCapabilities.json` are
+listed in `src/xxmi_launcher/core/fork_builds.py`. Add an entry only after the
+native fixtures passed on Windows, then install the zip with Fork XXMI DLL >
+Install from ZIP in the importer settings. Status and rollback restores the
+original DLL.
 
 For developers, use a VS2022 x64 developer shell with a Windows SDK:
 
 ```powershell
-git -C <clean-native-checkout> apply --check <path-to-native.patch>
-git -C <clean-native-checkout> apply <path-to-native.patch>
+git -C <clean-native-checkout> apply --check <path-to-native-1.4.6.patch>
+git -C <clean-native-checkout> apply <path-to-native-1.4.6.patch>
 ./build-native.ps1 -NativeSource <clean-native-checkout> -OutputDirectory <isolated-build-folder>
 ```
 
 The clean native checkout must be at
-`a7847eae82aaac32175c9a7d199673d5c9323bcd` with its version tags fetched.
+`eee4e2afae0c3b1fd2950572a59e23d6309f7c1d` (v1.4.6) with its submodules checked out.
+The script restores the pinned vcpkg dependencies itself. `native.patch` is the
+older v1.2.2 patch, kept unchanged as evidence and no longer built.
 Use `git -c core.autocrlf=false clone https://github.com/SpectrumQT/XXMI-Libs-Package.git`
 for that isolated checkout so patch application preserves exact source line endings.
 Python 3.8 or newer is required for packaging and the Windows status fixture.
@@ -42,10 +46,12 @@ package using the launcher's supported update/backup process. Derived status
 and preparation caches are expendable.
 
 To rebuild directly from the corresponding-source archive without Git history,
-extract it and use its bundled exact `version.generated.h` in a VS2022 x64 shell:
+extract it, install the packages in `native/vcpkg.json` for `x64-windows-static`
+into `native/vcpkg-installed`, and use its bundled exact `version.generated.h` in a
+VS2022 x64 shell:
 
 ```powershell
-msbuild native/StereovisionHacks.sln /m /t:Build '/p:Configuration=Zip Release' /p:Platform=x64 /p:SkipVersionHeaderGeneration=true /p:PostBuildEventUseInBuild=false /p:PreBuildEventUseInBuild=false
+msbuild native/StereovisionHacks.sln /m /t:Build '/p:Configuration=Zip Release' /p:Platform=x64 /p:SkipVersionHeaderGeneration=true /p:SkipVcpkgRestore=true /p:PostBuildEventUseInBuild=false /p:PreBuildEventUseInBuild=false
 ```
 
 The source-only rebuild switch preserves the archived version header. Normal

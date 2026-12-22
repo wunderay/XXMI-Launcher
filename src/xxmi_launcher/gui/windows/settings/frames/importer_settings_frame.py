@@ -4,6 +4,7 @@ import re
 import psutil
 
 from dataclasses import dataclass
+from pathlib import Path
 from customtkinter import filedialog
 from urllib.parse import urlparse
 from tkinter import TclError
@@ -230,6 +231,14 @@ class ModelImporterSettingsFrame(SettingsContentFrame):
                                 'Disabled by default and only available when the authenticated library declares support.'),
                             enabled_if=Condition(variables=('Vars.Active.Migoto.manage_xxmi_dll_config',),
                                 predicate=lambda: self.can_prepare_feature(BACKGROUND_RELOAD)),
+                        ),
+                        SettingsOption(
+                            label_text='Fork XXMI DLL',
+                            widget=OptionWidget.BUTTON,
+                            value_variable='',
+                            button_text='Install from ZIP...',
+                            button_command=self.install_fork_build,
+                            tooltip='Uses a prepared-loading DLL built by this fork. Only builds listed in this launcher version are accepted. It is deployed at the next game launch and pauses XXMI library updates until you roll back.',
                         ),
                         SettingsOption(
                             label_text='XXMI libraries recovery',
@@ -518,6 +527,20 @@ class ModelImporterSettingsFrame(SettingsContentFrame):
             title='XXMI libraries operation refused', message=str(error),
             confirm_text='Close', modal=True,
         ))
+
+    def install_fork_build(self):
+        archive = filedialog.askopenfilename(filetypes=[('Fork DLL package', '*.zip')])
+        if not archive:
+            return
+        package = Launcher.xxmi_injector
+        try:
+            package.select_fork_build(Path(archive))
+            version = package.development_release.selection()['version']
+            Events.Call(Events.Application.ShowInfo(title='Fork XXMI DLL selected',
+                message=f'Version {version} is deployed at the next game launch. Use Status and rollback to return to the original DLL.',
+                confirm_text='Close', modal=True))
+        except Exception as error:
+            self._development_error(error)
 
     def development_package_status(self):
         package = Launcher.xxmi_injector
