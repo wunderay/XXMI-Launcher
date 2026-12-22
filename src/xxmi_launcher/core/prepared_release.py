@@ -737,7 +737,15 @@ class DevelopmentRelease:
             if _digest(data) != record['sha256'] or (name.endswith('.dll') and not self.security.verify(record['signature'], data)):
                 raise ValueError(f'Rollback verification failed: {name}')
             contents[name] = data
-        _replace_set(importer, contents, assert_idle)
+        # An interrupted deployment or rollback of these same files is finished
+        # here: every one is replaced from the verified backup. Any other
+        # transaction keeps its own recovery path and is refused.
+        journal = importer / '.xxmi-recovery-required.json'
+        interrupted = _read_json(journal) if journal.exists() else None
+        if interrupted is not None and (interrupted.get('kind') != 'managed_file_transaction'
+                or interrupted.get('installation') is not None or not set(interrupted['targets']) <= set(contents)):
+            interrupted = None
+        _replace_set(importer, contents, assert_idle, recovery_record=interrupted)
         return backup
 
     def deploy(self, importer: Path, *, assert_idle):

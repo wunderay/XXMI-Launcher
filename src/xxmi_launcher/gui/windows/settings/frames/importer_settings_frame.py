@@ -238,7 +238,7 @@ class ModelImporterSettingsFrame(SettingsContentFrame):
                             value_variable='',
                             button_text='Install from ZIP...',
                             button_command=self.install_fork_build,
-                            tooltip='Uses a prepared-loading DLL built by this fork. Only builds listed in this launcher version are accepted. It is deployed at the next game launch and pauses XXMI library updates until you roll back.',
+                            tooltip='Uses a prepared-loading DLL built by this fork. Only builds listed in this launcher version are accepted. It is deployed at the next game launch. Until you roll back, XXMI library updates pause and other games cannot launch through this launcher.',
                         ),
                         SettingsOption(
                             label_text='XXMI libraries recovery',

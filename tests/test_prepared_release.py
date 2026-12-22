@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -218,7 +219,41 @@ class DevelopmentReleaseTests(unittest.TestCase):
             archive, _ = self.fork_archive()
             with self.assertRaisesRegex(ValueError, 'not authentic'):
                 release.select_fork(archive, upstream, importer=self.importer)
+            for name, data in {CAPABILITY_FILE: b'{}', 'd3d11.dll': b'altered DLL'}.items():
+                altered, _ = self.fork_archive(**{name: data})
+                with self.subTest(altered=name), self.assertRaisesRegex(ValueError, 'not a fork build known'):
+                    release.select_fork(altered, upstream, importer=self.importer)
+            empty = self.root / 'empty.zip'
+            zipfile.ZipFile(empty, 'w').close()
+            with self.assertRaisesRegex(ValueError, 'missing or repeated'):
+                release.select_fork(empty, upstream, importer=self.importer)
+            with patch.object(zipfile.ZipFile, 'getinfo', return_value=zipfile.ZipInfo()) as info:
+                info.return_value.file_size = 64 * 1024 * 1024 + 1
+                with self.assertRaisesRegex(ValueError, 'too large'):
+                    release.select_fork(archive, upstream, importer=self.importer)
         self.assertFalse(release.selected)
+
+    def test_rollback_finishes_an_interrupted_pinned_deployment_only(self):
+        from unittest.mock import patch
+        from core.prepared_release import _write_json
+        archive, build = self.fork_archive()
+        release, upstream = self.fork_release()
+        journal = self.importer / '.xxmi-recovery-required.json'
+        with patch('core.fork_builds.FORK_BUILDS', (build,)):
+            release.snapshot(self.importer, self.prior)
+            release.select_fork(archive, upstream, importer=self.importer)
+        (self.importer / 'd3d11.dll').write_bytes(b'fork built DLL fixture')
+        record = dict(kind='managed_file_transaction', installation=None, targets={'d3d11.dll': 'x'})
+        for foreign in ({**record, 'installation': {}}, {**record, 'kind': 'other'},
+                        {**record, 'targets': {'Manifest.json': 'x'}}):
+            _write_json(journal, foreign)
+            with self.assertRaisesRegex(ValueError, 'requires recovery'):
+                release.rollback(self.importer, assert_idle=lambda: None)
+            self.assertTrue(journal.exists())
+        _write_json(journal, record)
+        release.rollback(self.importer, assert_idle=lambda: None)
+        self.assertFalse(journal.exists())
+        self.assertEqual((self.importer / 'd3d11.dll').read_bytes(), self.old_dll)
 
     def test_pin_entry_never_vouches_for_other_bytes(self):
         from unittest.mock import patch
@@ -332,8 +367,17 @@ class DevelopmentReleaseTests(unittest.TestCase):
             manifest = package.package_path / 'Manifest.json'
             manifest.write_text(json.dumps(dict(version='1.4.6', signatures=signatures)))
             (self.importer / 'd3dcompiler_47.dll').write_bytes(b'companion d3dcompiler_47.dll')
+            shutil.rmtree(package.development_release.root)  # no backup left from the first selection
             with patch('core.fork_builds.FORK_BUILDS', (build,)):
+                journal = self.importer / '.xxmi-recovery-required.json'
+                journal.write_bytes(b'interrupted installation')
+                with self.assertRaisesRegex(ValueError, 'requires recovery'):
+                    package.select_fork_build(fork)
+                self.assertFalse(package.development_release.selected)
+                journal.unlink()
                 package.select_fork_build(fork)
+                with self.assertRaisesRegex(ValueError, 'before selecting another'):
+                    package.select_fork_build(fork)
                 package_config.unsafe_mode = False
                 package.run_pre_launch(context)
                 self.assertEqual((self.importer / 'd3d11.dll').read_bytes(), b'fork built DLL fixture')

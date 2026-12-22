@@ -99,6 +99,9 @@ class MigotoPackage(Package):
         if self.development_release.selected:
             raise ValueError('Roll back the selected development package before selecting another.')
         importer = Config.Active.Importer.importer_path
+        if (importer / '.xxmi-recovery-required.json').exists():
+            # Selecting now would pin a build that can neither launch nor roll back.
+            raise ValueError('A prior library transaction requires recovery. Repair XXMI libraries first.')
         self.development_release.snapshot(importer, self.upstream_package_path / 'Manifest.json')
         capability = self.development_release.select_fork(archive, self.upstream_package_path, importer=importer)
         self.package_path = self.development_release.resolve(importer)
