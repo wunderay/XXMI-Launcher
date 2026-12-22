@@ -5,7 +5,8 @@ on:
     paths:
       - 'tools/PreparedLoading/native.patch'
       - 'tools/PreparedLoading/background-reload.patch'
-      - 'tools/PreparedLoading/native-candidate.json'
+      - 'tools/PreparedLoading/native-1.4.6.patch'
+      - 'tools/PreparedLoading/native*-candidate.json'
       - 'tools/PreparedLoading/*.py'
       - 'tools/PreparedLoading/*.ps1'
       - 'tools/PreparedLoading/launcher.spec'
@@ -23,6 +24,10 @@ on:
         description: 'Validate launcher installation and lifecycle using unchanged native source evidence'
         type: boolean
         default: false
+      native_only:
+        description: 'Build and test only the v1.4.6 native DLL'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -30,6 +35,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   launcher-installation:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.native_only }}
     runs-on: windows-2022
     timeout-minutes: 25
     steps:
@@ -60,6 +66,7 @@ jobs:
           & $python -c 'import subprocess, sys; subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_launcher*.py", "-v"], check=True, timeout=120)'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   launcher-windows:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.native_only }}
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
@@ -97,23 +104,27 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: SpectrumQT/XXMI-Libs-Package
-          ref: a7847eae82aaac32175c9a7d199673d5c9323bcd
+          ref: eee4e2afae0c3b1fd2950572a59e23d6309f7c1d # v1.4.6
           path: native
+          submodules: recursive
           fetch-depth: 0
           persist-credentials: false
       - name: Apply exact native candidate
         shell: pwsh
         run: |
-          git -C native apply --check ../launcher/tools/PreparedLoading/native.patch
+          git -C native apply --check ../launcher/tools/PreparedLoading/native-1.4.6.patch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git -C native apply ../launcher/tools/PreparedLoading/native.patch
+          git -C native apply ../launcher/tools/PreparedLoading/native-1.4.6.patch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check the background-reload design patch still applies
-        # The unbuilt design patch (including its IniHandler.cpp hunks) must keep applying on top
-        # of native.patch; this checks only, the build below uses native.patch alone
+        # The unbuilt design patch belongs to the v1.2.2 patch; check both there, build neither.
         shell: pwsh
         run: |
-          git -C native apply --check ../launcher/tools/PreparedLoading/background-reload.patch
+          git -C native worktree add --detach ../native-1.2.2 a7847eae82aaac32175c9a7d199673d5c9323bcd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C native-1.2.2 apply ../launcher/tools/PreparedLoading/native.patch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C native-1.2.2 apply --check ../launcher/tools/PreparedLoading/background-reload.patch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
@@ -130,3 +141,17 @@ jobs:
           $env:TMP = $fixtureTemp
           & ./launcher/tools/PreparedLoading/build-native.ps1 -NativeSource ./native -OutputDirectory ./work/prepared-build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Keep the built DLL package and fixture logs
+        # Only for manual builds: the DLL must be retrievable to pin its hash in core/fork_builds.py
+        if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: xxmi-fork-dll
+          retention-days: 14
+          path: |
+            work/prepared-build/*.zip
+            work/prepared-build/*.json
+            work/prepared-build/*.log
+            work/prepared-build/SHA256SUMS
+            work/prepared-build/bin/d3d11.*
+          if-no-files-found: warn

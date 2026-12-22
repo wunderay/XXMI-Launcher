@@ -1,3 +1,4 @@
 
 # Generated unified patch contexts must preserve upstream whitespace.
 tools/PreparedLoading/native.patch -whitespace
+tools/PreparedLoading/native-1.4.6.patch -text -whitespace
