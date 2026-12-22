@@ -42,6 +42,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
@@ -63,8 +64,25 @@ jobs:
           $env:TMP = $fixtureTemp
           $env:PYTHONPATH = Join-Path $env:GITHUB_WORKSPACE 'src\xxmi_launcher'
           $python = Join-Path $env:GITHUB_WORKSPACE 'work\launcher-package\build\venv\Scripts\python.exe'
-          & $python -c 'import subprocess, sys; subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_launcher*.py", "-v"], check=True, timeout=120)'
+          # The runner's desktop is smaller than the launcher window
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          $env:XXMI_GUI_PICTURES = Join-Path $env:GITHUB_WORKSPACE 'work\pictures\after'
+          & $python -c 'import subprocess, sys; subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_launcher*.py", "-v"], check=True, timeout=240)'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The same settings page before this change
+          $base = Join-Path $env:GITHUB_WORKSPACE 'work\base'
+          git worktree add --detach $base (git merge-base origin/main HEAD)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:XXMI_GUI_PICTURES = Join-Path $env:GITHUB_WORKSPACE 'work\pictures\before'
+          $env:XXMI_GUI_SOURCE = $base
+          & $python -m unittest tests.test_launcher_fork_build_flow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: launcher-pictures
+          path: work/pictures
+          retention-days: 14
   launcher-windows:
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.native_only }}
     runs-on: windows-2022
