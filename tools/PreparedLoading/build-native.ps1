@@ -2,6 +2,7 @@ param(
     [Parameter(Mandatory=$true)][string]$NativeSource,
     [Parameter(Mandatory=$true)][string]$OutputDirectory
 )
+# Builds the v1.4.6 port. The v1.2.2 patch keeps its own evidence and candidate.
 $ErrorActionPreference = 'Stop'
 $native = (Resolve-Path -LiteralPath $NativeSource).Path
 $out = [IO.Path]::GetFullPath($OutputDirectory)
@@ -11,6 +12,19 @@ $tests = Join-Path $out 'tests'
 New-Item -ItemType Directory -Force $bin, $tests | Out-Null
 $mod = Join-Path $native 'DirectX11\ModLoading'
 $script:TestFailures = @()
+$candidate = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'native-1.4.6-candidate.json') -Raw | ConvertFrom-Json
+$patch = Join-Path $PSScriptRoot $candidate.patch
+$patchDigest = (Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($candidate.patch_sha256 -ne $patchDigest) { throw 'Native candidate identity does not match the source patch.' }
+$base = (& git -C $native rev-parse HEAD)
+if ($LASTEXITCODE -ne 0 -or $base -ne $candidate.native_base) { throw 'Native checkout is not the candidate base commit.' }
+
+# Pinned dependencies and version header, exactly as upstream's own release build.
+& (Join-Path $native 'tools\restore-deps.ps1') 2>&1 | Tee-Object -FilePath (Join-Path $out 'restore-deps.log')
+if ($LASTEXITCODE -ne 0) { throw 'Native dependency restore failed.' }
+$vcpkg = Join-Path $native 'vcpkg-installed\x64-windows-static'
+Push-Location $native
+try { & (Join-Path $native 'tools\generate-version.ps1') -Tag $candidate.native_base_tag } finally { Pop-Location }
 
 function Run-NativeTest {
     param([string]$Name, [string[]]$Sources, [string[]]$Libraries = @(), [string]$PythonRunner = '', [string]$Standard = 'c++14', [string[]]$Definitions = @(), [switch]$CompileOnly, [switch]$SharedLibrary)
@@ -22,7 +36,8 @@ function Run-NativeTest {
             '/D_CRT_SECURE_NO_WARNINGS', '/DUNICODE', '/D_UNICODE',
             '/DNOMINMAX', '/DWIN32_LEAN_AND_MEAN', "/I$mod",
             "/I$(Join-Path $native 'DirectX11')",
-            "/I$(Join-Path $native 'DirectXTK\Inc')")
+            '/external:W0', "/external:I$(Join-Path $vcpkg 'include')",
+            "/external:I$(Join-Path $vcpkg 'include\directxtk')")
         $arguments += $Sources | ForEach-Object { Join-Path $native $_ }
         $arguments += $Definitions | ForEach-Object { "/D$_" }
         if ($SharedLibrary) {
@@ -160,12 +175,13 @@ if ($script:TestFailures.Count) {
 
 # Suppress deployment/copy events in every project configuration.
 $buildArguments = @((Join-Path $native 'StereovisionHacks.sln'), '/m', '/t:Build',
+    '/p:SkipVcpkgRestore=true', '/p:SkipVersionHeaderGeneration=true',
     '/p:Configuration=Zip Release', '/p:Platform=x64', "/p:OutDir=$bin\",
     '/p:PostBuildEventUseInBuild=false', '/p:PreBuildEventUseInBuild=false', '/v:minimal')
 & msbuild @buildArguments 2>&1 | Tee-Object -FilePath (Join-Path $out 'native-build.log')
 if ($LASTEXITCODE -ne 0) { $script:TestFailures += "Native DLL compilation failed ($LASTEXITCODE)" }
 
-$toolkit = Get-ChildItem -LiteralPath $bin -Recurse -File -Filter 'DirectXTK.lib' | Select-Object -First 1
+$toolkit = Get-Item -LiteralPath (Join-Path $vcpkg 'lib\DirectXTK.lib') -ErrorAction SilentlyContinue
 if ($toolkit) {
 Run-NativeTest -Name 'gpu_device' -Sources @(
     'tests\preparation_gpu\test_gpu_device.cpp',
@@ -176,15 +192,15 @@ Run-NativeTest -Name 'gpu_device' -Sources @(
     'DirectX11\ModLoading\LoadTrace.cpp'
 ) -Libraries @($toolkit.FullName, 'd3d11.lib', 'dxgi.lib', 'd3dcompiler.lib',
     'windowscodecs.lib', 'ole32.lib')
-} else { $script:TestFailures += 'Built DirectXTK static library was not found.' }
+} else { $script:TestFailures += 'Pinned DirectXTK static library was not found.' }
 
 # The production DLL is built without test exports. A separate DLL from the
 # same source enables parser fixtures only inside an owned isolated process.
 if (Test-Path -LiteralPath (Join-Path $bin 'd3d11.dll')) {
     $fixtureBin = Join-Path $out 'native-fixture\bin'
     New-Item -ItemType Directory -Force $fixtureBin | Out-Null
-    Get-ChildItem -LiteralPath $bin -Filter '*.lib' | Copy-Item -Destination $fixtureBin
     $fixtureArgs = @((Join-Path $native 'StereovisionHacks.sln'), '/m', '/t:Build',
+        '/p:SkipVcpkgRestore=true', '/p:SkipVersionHeaderGeneration=true',
         '/p:Configuration=Zip Release', '/p:Platform=x64',
         "/p:OutDir=$fixtureBin\", '/p:ModLoadingTestHooks=true',
         '/p:PostBuildEventUseInBuild=false', '/p:PreBuildEventUseInBuild=false', '/v:minimal')
@@ -195,9 +211,12 @@ if (Test-Path -LiteralPath (Join-Path $bin 'd3d11.dll')) {
         Run-NativeTest -Name 'native_config_host' -Sources @('tests\preparation_native_integration\host.cpp') -CompileOnly
         $hostExe = Join-Path $tests 'native_config_host\native_config_host.exe'
         if (Test-Path -LiteralPath $hostExe) {
-            & python (Join-Path $native 'tests\preparation_native_integration\run_windows_fixture.py') `
-                $hostExe (Join-Path $fixtureBin 'd3d11.dll') 2>&1 | Tee-Object -FilePath (Join-Path $out 'native-integration.log')
-            if ($LASTEXITCODE -ne 0) { $script:TestFailures += 'Production native parser fixture failed.' }
+            # Worker scheduling differs per run, so one pass is not enough evidence.
+            foreach ($attempt in 1..5) {
+                & python (Join-Path $native 'tests\preparation_native_integration\run_windows_fixture.py') `
+                    $hostExe (Join-Path $fixtureBin 'd3d11.dll') 2>&1 | Tee-Object -FilePath (Join-Path $out "native-integration-$attempt.log")
+                if ($LASTEXITCODE -ne 0) { $script:TestFailures += "Production native parser fixture failed (run $attempt)." }
+            }
         }
     }
 }
@@ -214,12 +233,12 @@ $exports | Set-Content -LiteralPath (Join-Path $out 'production-exports.txt')
 if ($exports -match 'XXMI_Test') { throw 'Test-only exports were found in the production DLL.' }
 $digest = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
 & python (Join-Path $native 'tools\preparation-capabilities.py') --dll $dll `
-    --package-version '0.2.0-development' --output (Join-Path $out 'PreparationCapabilities.json')
+    --package-version $candidate.package_version --output (Join-Path $out 'PreparationCapabilities.json')
 if ($LASTEXITCODE -ne 0) { throw 'Native capability metadata generation failed.' }
 # Only the authorized package signer may add the exact-byte ECDSA signature.
 $provenance = [ordered]@{
-    native_base = 'a7847eae82aaac32175c9a7d199673d5c9323bcd'
-    patch_sha256 = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'native.patch') -Algorithm SHA256).Hash.ToLowerInvariant()
+    native_base = $candidate.native_base
+    patch_sha256 = $patchDigest
     dll_sha256 = $digest
     launcher_source = (& git -C (Join-Path $PSScriptRoot '..\..') rev-parse HEAD)
     workflow_run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
@@ -228,13 +247,9 @@ $provenance = [ordered]@{
     windows_sdk = $env:WindowsSDKVersion
     deployment_events = 'disabled'
     qualification = 'Synthetic Windows tests only; real game compatibility and performance unqualified.'
-    capability_signature = 'not signed; launcher capability gate remains closed'
+    package_version = $candidate.package_version
+    capability_signature = 'not publisher signed; the launcher accepts only builds whose hashes it pins'
 }
-$candidate = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'native-candidate.json') -Raw | ConvertFrom-Json
-if ($candidate.patch_sha256 -ne $provenance.patch_sha256 -or $candidate.native_base -ne $provenance.native_base) {
-    throw 'Native candidate identity does not match the source patch.'
-}
-$provenance.native_source = $candidate.native_parent
 $provenance.native_tree = $candidate.native_tree
 [IO.File]::WriteAllText((Join-Path $out 'BUILD-INFO.json'),
     ($provenance | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))

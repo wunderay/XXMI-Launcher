@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ import zipfile
 from pathlib import Path
 
 from core.prepared_release import DevelopmentRelease, LIBRARIES, _StagedFile, assert_process_idle
+from core.fork_builds import PIN_PREFIX, ForkBuild, ForkSecurity
 from core.prepared_loading import CAPABILITY_FILE
 from core.utils.security import Security
 
@@ -162,6 +164,150 @@ class DevelopmentReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unauthenticated'):
             self.release.snapshot(self.importer, self.prior)
 
+    def fork_archive(self, **extra):
+        dll = b'fork built DLL fixture'
+        capability = json.dumps(dict(schema_version=1, mod_loading_version=1, modes=['off', 'adaptive'],
+            dll_sha256=hashlib.sha256(dll).hexdigest(), release_stage='development',
+            package_version='1.4.6-prepared.1')).encode()
+        files = {'d3d11.dll': dll, CAPABILITY_FILE: capability, 'README.md': b'ignored', **extra}
+        path = self.root / 'fork.zip'
+        with zipfile.ZipFile(path, 'w') as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+        return path, ForkBuild('1.4.6-prepared.1', *(hashlib.sha256(data).hexdigest() for data in (dll, capability)))
+
+    def fork_release(self):
+        upstream = self.root / 'upstream'
+        upstream.mkdir()
+        signatures = {}
+        for name in LIBRARIES:
+            data = b'publisher ' + name.encode()
+            (upstream / name).write_bytes(data)
+            signatures[name] = self.security.sign(data)
+        (upstream / 'Manifest.json').write_text(json.dumps(dict(version='1.4.6', signatures=signatures)))
+        return DevelopmentRelease(self.root / 'isolated', ForkSecurity(self.security)), upstream
+
+    def test_listed_fork_build_deploys_with_publisher_companions_and_rolls_back(self):
+        from unittest.mock import patch
+        archive, build = self.fork_archive()
+        release, upstream = self.fork_release()
+        with patch('core.fork_builds.FORK_BUILDS', (build,)):
+            release.snapshot(self.importer, self.prior)
+            self.assertTrue(release.select_fork(archive, upstream, importer=self.importer).supported)
+            self.assertEqual((self.importer / 'd3d11.dll').read_bytes(), self.old_dll)
+            release.deploy(self.importer, assert_idle=lambda: None)
+            self.assertEqual((self.importer / 'd3d11.dll').read_bytes(), b'fork built DLL fixture')
+            self.assertEqual((self.importer / 'd3dcompiler_47.dll').read_bytes(), b'publisher d3dcompiler_47.dll')
+        # A launcher that no longer lists the build refuses it, but can still roll back.
+        with patch('core.fork_builds.FORK_BUILDS', ()):
+            with self.assertRaises(ValueError):
+                release.resolve(self.importer)
+            release.rollback(self.importer, assert_idle=lambda: None)
+        self.assertEqual((self.importer / 'd3d11.dll').read_bytes(), self.old_dll)
+
+    def test_clearing_a_never_deployed_selection_keeps_later_edits(self):
+        from unittest.mock import patch
+        archive, build = self.fork_archive()
+        release, upstream = self.fork_release()
+        config = self.importer / 'd3dx.ini'
+        def busy():
+            raise ValueError('Stop the game')
+        with patch('core.fork_builds.FORK_BUILDS', (build,)):
+            release.snapshot(self.importer, self.prior)
+            release.select_fork(archive, upstream, importer=self.importer)
+            config.write_bytes(b'edited after selection')
+            with self.assertRaisesRegex(ValueError, 'Stop the game'):
+                release.deploy(self.importer, assert_idle=busy)   # a refused launch replaces nothing
+            release.rollback(self.importer, assert_idle=lambda: None)
+            self.assertEqual(config.read_bytes(), b'edited after selection')
+            self.assertEqual((self.importer / 'd3d11.dll').read_bytes(), self.old_dll)
+            # Once replacement has begun, even interrupted, rollback restores everything.
+            with patch('core.prepared_release._replace_set', side_effect=OSError('interrupted')):
+                with self.assertRaises(OSError):
+                    release.deploy(self.importer, assert_idle=lambda: None)
+            self.assertTrue(release.deployed)
+            from core.prepared_release import _write_json
+            older = {key: value for key, value in release.selection().items() if key != 'deployed'}
+            _write_json(release.selection_path, older)   # recorded by an earlier launcher
+            self.assertTrue(release.deployed)
+
+    def test_every_listed_build_is_accepted_from_its_stored_package(self):
+        from core.fork_builds import FORK_BUILDS
+        builds = Path(__file__).parents[1] / 'development-builds/prepared-loading'
+        release, upstream = self.fork_release()
+        self.assertTrue(FORK_BUILDS)
+        for build in FORK_BUILDS:
+            package, = (builds / build.dll_sha256[:12]).glob('*.zip')
+            self.assertTrue(release.select_fork(package, upstream, importer=self.importer).supported)
+
+    def test_unlisted_altered_or_mixed_fork_files_are_refused(self):
+        from unittest.mock import patch
+        archive, build = self.fork_archive()
+        release, upstream = self.fork_release()
+        with patch('core.fork_builds.FORK_BUILDS', ()), self.assertRaisesRegex(ValueError, 'not a fork build known'):
+            release.select_fork(archive, upstream, importer=self.importer)
+        with patch('core.fork_builds.FORK_BUILDS', (build,)):
+            altered, _ = self.fork_archive(**{'d3d11.dll': b'altered DLL'})
+            with self.assertRaisesRegex(ValueError, 'not a fork build known'):
+                release.select_fork(altered, upstream, importer=self.importer)
+            (upstream / 'd3dcompiler_47.dll').write_bytes(b'altered compiler')
+            archive, _ = self.fork_archive()
+            with self.assertRaisesRegex(ValueError, 'not authentic'):
+                release.select_fork(archive, upstream, importer=self.importer)
+            for name, data in {CAPABILITY_FILE: b'{}', 'd3d11.dll': b'altered DLL'}.items():
+                altered, _ = self.fork_archive(**{name: data})
+                with self.subTest(altered=name), self.assertRaisesRegex(ValueError, 'not a fork build known'):
+                    release.select_fork(altered, upstream, importer=self.importer)
+            empty = self.root / 'empty.zip'
+            zipfile.ZipFile(empty, 'w').close()
+            with self.assertRaisesRegex(ValueError, 'missing or repeated'):
+                release.select_fork(empty, upstream, importer=self.importer)
+            repeated, _ = self.fork_archive()
+            with zipfile.ZipFile(repeated, 'a') as package, self.assertWarns(UserWarning):
+                package.writestr('d3d11.dll', b'second DLL')
+            with self.assertRaisesRegex(ValueError, 'missing or repeated'):
+                release.select_fork(repeated, upstream, importer=self.importer)
+            archive, _ = self.fork_archive()
+            with patch.object(zipfile.ZipFile, 'getinfo', return_value=zipfile.ZipInfo()) as info:
+                info.return_value.file_size = 64 * 1024 * 1024 + 1
+                with self.assertRaisesRegex(ValueError, 'too large'):
+                    release.select_fork(archive, upstream, importer=self.importer)
+        self.assertFalse(release.selected)
+
+    def test_rollback_finishes_an_interrupted_pinned_deployment_only(self):
+        from unittest.mock import patch
+        from core.prepared_release import _write_json
+        archive, build = self.fork_archive()
+        release, upstream = self.fork_release()
+        journal = self.importer / '.xxmi-recovery-required.json'
+        with patch('core.fork_builds.FORK_BUILDS', (build,)):
+            release.snapshot(self.importer, self.prior)
+            release.select_fork(archive, upstream, importer=self.importer)
+            release.deploy(self.importer, assert_idle=lambda: None)
+        record = dict(kind='managed_file_transaction', installation=None, targets={'d3d11.dll': 'x'})
+        for foreign in ({**record, 'installation': {}}, {**record, 'kind': 'other'},
+                        {**record, 'targets': {'Manifest.json': 'x'}}):
+            _write_json(journal, foreign)
+            with self.assertRaisesRegex(ValueError, 'requires recovery'):
+                release.rollback(self.importer, assert_idle=lambda: None)
+            self.assertTrue(journal.exists())
+        _write_json(journal, record)
+        release.rollback(self.importer, assert_idle=lambda: None)
+        self.assertFalse(journal.exists())
+        self.assertEqual((self.importer / 'd3d11.dll').read_bytes(), self.old_dll)
+
+    def test_pin_entry_never_vouches_for_other_bytes(self):
+        from unittest.mock import patch
+        security, data = ForkSecurity(self.security), b'any other DLL'
+        entry = PIN_PREFIX + hashlib.sha256(data).hexdigest()
+        self.assertFalse(security.verify(entry, data))
+        with patch('core.fork_builds.FORK_BUILDS', (ForkBuild('1', hashlib.sha256(b'fork').hexdigest(), '0' * 64),)):
+            self.assertFalse(security.verify(entry, data))
+            self.assertFalse(security.verify(PIN_PREFIX + hashlib.sha256(b'fork').hexdigest(), data))
+            self.assertFalse(security.verify(None, b'fork'))
+            self.assertTrue(security.verify(PIN_PREFIX + hashlib.sha256(b'fork').hexdigest(), b'fork'))
+        self.assertTrue(security.verify(self.security.sign(data), data))
+
     def test_migoto_pin_blocks_updater_repair_and_uninstall_then_rolls_back(self):
         """Exercise real Migoto lifecycle with platform services stubbed, no DLLs executed."""
         import importlib.util
@@ -252,6 +398,33 @@ class DevelopmentReleaseTests(unittest.TestCase):
             self.assertEqual((self.importer / 'd3d11.dll').read_bytes(), self.old_dll)
             self.assertEqual((self.importer / 'd3dx.ini').read_bytes(), self.config)
             self.assertEqual(self.mod.read_bytes(), b'untouched mod')
+
+            # The same lifecycle accepts a listed fork build without a publisher signature.
+            fork, build = self.fork_archive()
+            signatures = json.loads(self.prior.read_text())['signatures']
+            for library in LIBRARIES[1:]:
+                (package.package_path / library).write_bytes(b'companion ' + library.encode())
+                signatures[library] = self.security.sign(b'companion ' + library.encode())
+            manifest = package.package_path / 'Manifest.json'
+            manifest.write_text(json.dumps(dict(version='1.4.6', signatures=signatures)))
+            (self.importer / 'd3dcompiler_47.dll').write_bytes(b'companion d3dcompiler_47.dll')
+            shutil.rmtree(package.development_release.root)  # no backup left from the first selection
+            with patch('core.fork_builds.FORK_BUILDS', (build,)):
+                journal = self.importer / '.xxmi-recovery-required.json'
+                journal.write_bytes(b'interrupted installation')
+                with self.assertRaisesRegex(ValueError, 'requires recovery'):
+                    package.select_fork_build(fork)
+                self.assertFalse(package.development_release.selected)
+                journal.unlink()
+                package.select_fork_build(fork)
+                with self.assertRaisesRegex(ValueError, 'before selecting another'):
+                    package.select_fork_build(fork)
+                package_config.unsafe_mode = False
+                package.run_pre_launch(context)
+                self.assertEqual((self.importer / 'd3d11.dll').read_bytes(), b'fork built DLL fixture')
+                self.assertTrue(package.preparation_capability().supported)
+                package.rollback_development_package(context)
+            self.assertEqual((self.importer / 'd3d11.dll').read_bytes(), self.old_dll)
 
     def test_failed_second_replacement_recovers_complete_pre_attempt_state(self):
         from unittest.mock import patch

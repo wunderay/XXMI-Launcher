@@ -4,6 +4,7 @@ import re
 import psutil
 
 from dataclasses import dataclass
+from pathlib import Path
 from customtkinter import filedialog
 from urllib.parse import urlparse
 from tkinter import TclError
@@ -230,6 +231,14 @@ class ModelImporterSettingsFrame(SettingsContentFrame):
                                 'Disabled by default and only available when the authenticated library declares support.'),
                             enabled_if=Condition(variables=('Vars.Active.Migoto.manage_xxmi_dll_config',),
                                 predicate=lambda: self.can_prepare_feature(BACKGROUND_RELOAD)),
+                        ),
+                        SettingsOption(
+                            label_text='Fork XXMI DLL',
+                            widget=OptionWidget.BUTTON,
+                            value_variable='',
+                            button_text='Install from ZIP...',
+                            button_command=self.install_fork_build,
+                            tooltip='Uses a prepared-loading DLL built by this fork. Only builds listed in this launcher version are accepted. It is deployed at the next game launch. Until you roll back, XXMI library updates pause and other games cannot launch through this launcher.',
                         ),
                         SettingsOption(
                             label_text='XXMI libraries recovery',
@@ -519,6 +528,20 @@ class ModelImporterSettingsFrame(SettingsContentFrame):
             confirm_text='Close', modal=True,
         ))
 
+    def install_fork_build(self):
+        archive = filedialog.askopenfilename(filetypes=[('Fork DLL package', '*.zip')])
+        if not archive:
+            return
+        package = Launcher.xxmi_injector
+        try:
+            package.select_fork_build(Path(archive))
+            version = package.development_release.selection()['version']
+            Events.Call(Events.Application.ShowInfo(title='Fork XXMI DLL selected',
+                message=f'Version {version} is deployed at the next game launch. Use Status and rollback to return to the original DLL.',
+                confirm_text='Close', modal=True))
+        except Exception as error:
+            self._development_error(error)
+
     def development_package_status(self):
         package = Launcher.xxmi_injector
         try:
@@ -555,15 +578,20 @@ class ModelImporterSettingsFrame(SettingsContentFrame):
                         confirm_text='Close', modal=True))
                 return
             selection = package.development_release.selection()
+            deployed = package.development_release.deployed
+            effect = ('Rollback restores the prior libraries and the d3dx.ini saved when this build was selected; later edits to that file are lost.' if deployed else
+                      'It has not been deployed yet, so rollback only clears the selection and changes no game files.')
             requested = Events.Call(Events.Application.ShowInfo(
                 title='Development package pin',
-                message=f"Version: {selection['version']}\nStage: {selection['stage']}\nArchive SHA256: {selection['archive_sha256']}\nImporter: {selection['importer']}\n\nRollback restores prior libraries and managed configuration. Mods remain untouched. Stop the game before rollback.",
+                message=f"Version: {selection['version']}\nStage: {selection['stage']}\nArchive SHA256: {selection['archive_sha256']}\nImporter: {selection['importer']}\n\n{effect} Mods remain untouched. Stop the game before rollback.",
                 confirm_text='Roll back', cancel_text='Close', modal=True,
             ))
             if requested:
                 package.rollback_development_package()
                 Events.Call(Events.Application.ShowInfo(title='Development package rolled back',
-                    message='Prior libraries and managed configuration were restored and verified. Ordinary authenticated XXMI updates are enabled.',
+                    message=('Prior libraries and managed configuration were restored and verified.' if deployed else
+                             'The selection was cleared. No game files were changed.')
+                             + ' Ordinary authenticated XXMI updates are enabled.',
                     confirm_text='Close', modal=True))
         except Exception as error:
             self._development_error(error)

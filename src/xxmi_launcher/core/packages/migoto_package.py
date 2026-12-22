@@ -14,6 +14,7 @@ import core.config_manager as Config
 from core.locale_manager import L
 from core.package_manager import Package, PackageMetadata
 from core.config.enums import InputDisableMode, LogLevel
+from core.fork_builds import ForkSecurity
 from core.prepared_loading import PreparedLoadingSettings, PreparationCapability, inspect_capability, CAPABILITY_FILE, reconcile_preparation_settings
 from core.prepared_release import DevelopmentRelease, InstalledRelease, assert_process_idle, _replace_set
 
@@ -66,6 +67,7 @@ class MigotoPackage(Package):
             exit_after_update=False,
         ))
 
+        self.security = ForkSecurity(self.security)
         self._development_launch_context = None
         self._installation_pending = False
         self.upstream_package_path = self.package_path
@@ -89,6 +91,20 @@ class MigotoPackage(Package):
         capability = self.development_release.select(archive, signature, version=version,
                                                      importer=Config.Active.Importer.importer_path)
         self.package_path = self.development_release.resolve(Config.Active.Importer.importer_path)
+        self.manifest = None
+        return capability
+
+    def select_fork_build(self, archive: Path):
+        """Stage one of this fork's own DLL builds; the next game launch deploys it."""
+        if self.development_release.selected:
+            raise ValueError('Roll back the selected development package before selecting another.')
+        importer = Config.Active.Importer.importer_path
+        if (importer / '.xxmi-recovery-required.json').exists():
+            # Selecting now would pin a build that can neither launch nor roll back.
+            raise ValueError('A prior library transaction requires recovery. Repair XXMI libraries first.')
+        self.development_release.snapshot(importer, self.upstream_package_path / 'Manifest.json')
+        capability = self.development_release.select_fork(archive, self.upstream_package_path, importer=importer)
+        self.package_path = self.development_release.resolve(importer)
         self.manifest = None
         return capability
 

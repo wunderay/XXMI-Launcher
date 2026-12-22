@@ -15,6 +15,7 @@ import uuid
 import re
 from pathlib import Path
 
+from core.fork_builds import PIN_PREFIX, find_fork_build
 from core.prepared_loading import CAPABILITY_FILE, inspect_capability
 
 LIBRARIES = ('d3d11.dll', 'd3dcompiler_47.dll', '3dmloader.dll')
@@ -602,21 +603,57 @@ class DevelopmentRelease:
         data = archive.read_bytes()
         if not self.security.verify(signature, data):
             raise ValueError('Development archive signature invalid')
-        digest = _digest(data)
+        with zipfile.ZipFile(io.BytesIO(data)) as package:
+            names = package.namelist()
+            allowed = {*LIBRARIES, CAPABILITY_FILE, 'Manifest.json'}
+            if len(names) != len(set(names)) or set(names) != allowed:
+                raise ValueError('Development archive must contain only managed package files')
+            if sum(item.file_size for item in package.infolist()) > 256 * 1024 * 1024:
+                raise ValueError('Development archive exceeds 256 MiB')
+            # Capture the members of the authenticated outer archive. A
+            # publisher signature on an individual DLL does not establish
+            # that it belongs to this archive/version.
+            payload = {name: package.read(name) for name in names}
+        return self._pin(payload, _digest(data), version=version, importer=importer, stage=stage)
+
+    def select_fork(self, archive: Path, upstream: Path, *, importer: Path):
+        """Pin a fork build listed in core.fork_builds; no active library writes.
+
+        Only the DLL and its capability record come from the archive. The other
+        two libraries are the publisher-signed ones already installed.
+        """
+        payload = {}
+        with zipfile.ZipFile(archive) as package:
+            names = package.namelist()
+            for name in ('d3d11.dll', CAPABILITY_FILE):
+                if names.count(name) != 1:
+                    raise ValueError(f'Not a fork DLL package: {name} is missing or repeated')
+                if package.getinfo(name).file_size > 64 * 1024 * 1024:
+                    raise ValueError(f'Fork DLL package entry is too large: {name}')
+                payload[name] = package.read(name)
+        build = find_fork_build(payload['d3d11.dll'], payload[CAPABILITY_FILE])
+        if build is None:
+            raise ValueError('This DLL is not a fork build known to this launcher version. '
+                             f"DLL SHA256: {_digest(payload['d3d11.dll'])}")
+        signatures = {name: PIN_PREFIX + _digest(data) for name, data in payload.items()}
+        _plain_path(upstream / 'Manifest.json')
+        published = json.loads((upstream / 'Manifest.json').read_text(encoding='utf-8'))['signatures']
+        for name in LIBRARIES[1:]:
+            _plain_path(upstream / name)
+            payload[name] = (upstream / name).read_bytes()
+            signatures[name] = published.get(name)
+            if not self.security.verify(signatures[name], payload[name]):
+                raise ValueError(f'Installed XXMI library is not authentic: {name}. Repair XXMI first.')
+        payload['Manifest.json'] = json.dumps(
+            dict(version=build.version, signatures=signatures), sort_keys=True).encode()
+        # The manifest names every member's identity, so its digest names this set.
+        return self._pin(payload, _digest(payload['Manifest.json']), version=build.version,
+                         importer=importer, stage='development')
+
+    def _pin(self, payload, digest, *, version, importer, stage):
         self.root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.root) as temporary:
             destination = Path(temporary)
-            with zipfile.ZipFile(io.BytesIO(data)) as package:
-                names = package.namelist()
-                allowed = {*LIBRARIES, CAPABILITY_FILE, 'Manifest.json'}
-                if len(names) != len(set(names)) or set(names) != allowed:
-                    raise ValueError('Development archive must contain only managed package files')
-                if sum(item.file_size for item in package.infolist()) > 256 * 1024 * 1024:
-                    raise ValueError('Development archive exceeds 256 MiB')
-                # Capture the members of the authenticated outer archive. A
-                # publisher signature on an individual DLL does not establish
-                # that it belongs to this archive/version.
-                payload = {name: package.read(name) for name in names}
             hashes = {name: _digest(value) for name, value in payload.items()}
             for name, value in payload.items():
                 (destination / name).write_bytes(value)
@@ -630,11 +667,18 @@ class DevelopmentRelease:
             if ({item.name for item in pinned.iterdir()} != set(payload) or
                     any((pinned / name).read_bytes() != value for name, value in payload.items())):
                 raise ValueError('Pinned development package differs from authenticated archive')
-            _write_json(self.selection_path, dict(archive_sha256=digest, version=version, stage=stage, hashes=hashes, importer=str(importer.resolve())))
+            _write_json(self.selection_path, dict(archive_sha256=digest, version=version, stage=stage, hashes=hashes,
+                                                  importer=str(importer.resolve()), deployed=False))
         return capability
 
     def selection(self):
         return _read_json(self.selection_path)
+
+    @property
+    def deployed(self):
+        """Whether the selection may have replaced importer files; selections
+        made before this was recorded count as deployed."""
+        return self.selection().get('deployed', True)
 
     def resolve(self, importer: Path | None = None):
         value = self.selection()
@@ -686,6 +730,8 @@ class DevelopmentRelease:
         """Caller must prove the target process is stopped; no Mods paths are accepted."""
         assert_idle()
         backup = self.root / ('rollback-' + _digest(str(importer.resolve()).encode()))
+        if self.selected and not self.deployed:
+            return backup  # Nothing was replaced; the user may have edited the files since.
         metadata = _read_json(backup / 'snapshot.json')
         contents = {}
         if set(metadata) != set(SNAPSHOT_FILES):
@@ -700,7 +746,15 @@ class DevelopmentRelease:
             if _digest(data) != record['sha256'] or (name.endswith('.dll') and not self.security.verify(record['signature'], data)):
                 raise ValueError(f'Rollback verification failed: {name}')
             contents[name] = data
-        _replace_set(importer, contents, assert_idle)
+        # An interrupted deployment or rollback of these same files is finished
+        # here: every one is replaced from the verified backup. Any other
+        # transaction keeps its own recovery path and is refused.
+        journal = importer / '.xxmi-recovery-required.json'
+        interrupted = _read_json(journal) if journal.exists() else None
+        if interrupted is not None and (interrupted.get('kind') != 'managed_file_transaction'
+                or interrupted.get('installation') is not None or not set(interrupted['targets']) <= set(contents)):
+            interrupted = None
+        _replace_set(importer, contents, assert_idle, recovery_record=interrupted)
         return backup
 
     def deploy(self, importer: Path, *, assert_idle):
@@ -721,5 +775,7 @@ class DevelopmentRelease:
         marker = json.loads(payload[CAPABILITY_FILE])
         if marker['dll_sha256'] != _digest(payload['d3d11.dll']):
             raise ValueError('Development deployment DLL identity mismatch')
+        assert_idle()
+        _write_json(self.selection_path, dict(selection, deployed=True))
         _replace_set(importer, {name: payload[name] for name in SNAPSHOT_FILES if name.endswith('.dll')}, assert_idle)
         return {name: manifest['signatures'][name] for name in SNAPSHOT_FILES if name.endswith('.dll')}

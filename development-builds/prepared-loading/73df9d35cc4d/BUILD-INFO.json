@@ -1,0 +1,17 @@
+{
+  "native_base": "eee4e2afae0c3b1fd2950572a59e23d6309f7c1d",
+  "patch_sha256": "c1e090f0ede32cc6484d007b5b092510169ce9c526f2ef0eff97ce134f3ef2d4",
+  "dll_sha256": "73df9d35cc4d600fbd4dbf187be2e525770f0621a1ec195d587fc1ad1e542b72",
+  "launcher_source": "e6fdfcbfb52f7cd4d8a5c5f6b09d0dca651dcd15",
+  "workflow_run": "https://github.com/wunderay/XXMI-Launcher/actions/runs/50937486329",
+  "configuration": "Zip Release|x64",
+  "compiler": "14.44.35207",
+  "windows_sdk": "10.0.26100.0\\",
+  "deployment_events": "disabled",
+  "qualification": "Synthetic Windows tests only; real game compatibility and performance unqualified.",
+  "package_version": "1.4.6-prepared.1",
+  "capability_signature": "not publisher signed; the launcher accepts only builds whose hashes it pins",
+  "native_tree": "0228e3854c2fa5621a8ba58b1ab624916b0354b3",
+  "corresponding_source_sha256": "a1fc18c19793c2b96be50dc6c4c1755c842de3eea8cb3cd2b8a38d3097aa2af2",
+  "corresponding_source_files": 1435
+}

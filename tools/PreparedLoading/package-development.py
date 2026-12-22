@@ -28,14 +28,18 @@ def main() -> None:
     info = json.loads((build / 'BUILD-INFO.json').read_text(encoding='utf-8'))
     dll = build / 'bin' / 'd3d11.dll'
     assert digest(dll) == info['dll_sha256'], 'DLL changed after build verification'
-    assert digest(tools / 'native.patch') == info['patch_sha256'], 'source patch changed'
+    candidate = tools / 'native-1.4.6-candidate.json'
+    patch = tools / json.loads(candidate.read_text(encoding='utf-8'))['patch']
+    assert digest(patch) == info['patch_sha256'], 'source patch changed'
 
     # git apply adds new source files as untracked files. Include both tracked
     # and untracked nonignored files, while excluding build products by the
     # upstream ignore rules. Never archive .git or files outside this checkout.
-    paths = subprocess.check_output([
-        'git', '-C', str(native), 'ls-files', '-z', '--cached', '--others', '--exclude-standard',
-    ]).split(b'\0')
+    # Submodule sources are listed file by file; Git cannot combine that with
+    # the listing of untracked files, so ask twice.
+    paths = [path for listing in (('--cached', '--recurse-submodules'), ('--others', '--exclude-standard'))
+             for path in subprocess.check_output(
+                 ['git', '-C', str(native), 'ls-files', '-z', *listing]).split(b'\0')]
     source = build / 'corresponding-source.zip'
     source_count = 0
     version_header = native / 'version.generated.h'
@@ -62,7 +66,8 @@ def main() -> None:
         'PreparationCapabilities.json': build / 'PreparationCapabilities.json',
         'BUILD-INFO.json': build / 'BUILD-INFO.json',
         'corresponding-source.zip': source,
-        'native.patch': tools / 'native.patch',
+        patch.name: patch,
+        candidate.name: candidate,
         'README.md': tools / 'README.md',
         'build-native.ps1': tools / 'build-native.ps1',
         'package-development.py': tools / 'package-development.py',
