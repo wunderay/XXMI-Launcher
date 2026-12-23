@@ -560,18 +560,14 @@ class MigotoInjector:
 
     def run(self):
         if self.context.use_hook:
-            # Use WriteProcessMemory injection method
             self.run_hook_injector()
         else:
-            # Use SetWindowsHookEx injection method
             self.run_direct_injector()
 
     def verify(self):
         if self.context.use_hook:
-            # Use WriteProcessMemory injection method
             self.verify_hook_injector()
         else:
-            # Use SetWindowsHookEx injection method
             self.verify_direct_injector()
 
     def setup_direct_injector(self):

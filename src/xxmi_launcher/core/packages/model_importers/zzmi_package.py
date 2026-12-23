@@ -38,7 +38,9 @@ class ZZMIConfig(ModelImporterConfig):
     update_mod_hashes: bool = True
     mod_hash_catalog_url: str = 'https://raw.githubusercontent.com/wunderay/XXMI-Launcher/main/Catalogs/ZZMI/mod-hash-catalog.json'
     launch_options: str = ''
-    xxmi_dll_inject_mode: InjectMode = InjectMode.HOOK
+    # A desktop-wide hook loads the proxy into unrelated apps before it can check the target.
+    supported_inject_modes = (InjectMode.DIRECT, InjectMode.SKIP)
+    xxmi_dll_inject_mode: InjectMode = InjectMode.DIRECT
     d3dx_ini: dict[str, dict[str, dict[str, Any]]] = field(default_factory=lambda: {
         'core': {
             'Loader': {

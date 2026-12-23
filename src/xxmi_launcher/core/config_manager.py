@@ -270,7 +270,7 @@ class ConfigMigrator:
                 match importer.Importer.custom_launch_inject_mode:
                     # Upgrade HOOK enum.
                     case InjectModeLegacy.HOOK:
-                        importer.Importer.xxmi_dll_inject_mode = InjectMode.HOOK
+                        importer.Importer.xxmi_dll_inject_mode = importer.Importer.resolve_inject_mode(InjectMode.HOOK)
                     # Upgrade INJECT enum.
                     case InjectModeLegacy.INJECT:
                         importer.Importer.xxmi_dll_inject_mode = InjectMode.DIRECT

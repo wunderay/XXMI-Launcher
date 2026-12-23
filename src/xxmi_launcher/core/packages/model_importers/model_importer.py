@@ -10,7 +10,7 @@ import re
 
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -39,6 +39,8 @@ class SettingType(Enum):
 
 @dataclass
 class ModelImporterConfig:
+    supported_inject_modes: ClassVar[tuple[InjectMode, ...]] = tuple(InjectMode)
+
     game_exe_names: list[str] = field(default_factory=lambda: [])
     process_exe_names: list[str] = field(default_factory=lambda: [])
     process_exe_rel_paths: list[str] = field(default_factory=lambda: [])
@@ -91,6 +93,17 @@ class ModelImporterConfig:
     custom_launch_inject_mode: InjectModeLegacy = InjectModeLegacy.OPTION_REMOVED
     custom_launch_enabled: bool = False
     process_start_method: ProcessStartMethodLegacy = ProcessStartMethodLegacy.OPTION_REMOVED
+
+    def __post_init__(self):
+        # Saved settings can outlive a change to the importer's default.
+        self.xxmi_dll_inject_mode = self.resolve_inject_mode(self.xxmi_dll_inject_mode)
+
+    @classmethod
+    def resolve_inject_mode(cls, mode: InjectMode) -> InjectMode:
+        if mode is InjectMode.HOOK and mode not in cls.supported_inject_modes:
+            log.info('%s uses Direct instead of the desktop-wide Hook mode.', cls.__name__)
+            return InjectMode.DIRECT
+        return mode
 
     @property
     def importer_path(self) -> Path:

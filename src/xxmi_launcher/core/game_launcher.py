@@ -202,6 +202,21 @@ class GameLauncher:
 
         self._ensure_game_close(game_exe_name)
 
+    def get_injector_context(self, process_name: str) -> InjectorContext | None:
+        importer = Config.Active.Importer
+        # Recheck at launch in case the setting changed after configuration loading.
+        mode = importer.resolve_inject_mode(importer.xxmi_dll_inject_mode)
+        extra_paths = importer.extra_dll_paths if importer.extra_libraries_enabled else []
+        if mode == InjectMode.SKIP and not extra_paths:
+            return None
+        return InjectorContext(
+            injector_path=self.xxmi_injector.package_path / '3dmloader.dll',
+            process_name=process_name,
+            use_hook=mode == InjectMode.HOOK,
+            xxmi_dll_path=importer.importer_path / 'd3d11.dll',
+            inject_dll_paths=extra_paths,
+        )
+
     def launch(self, extra_args: list[str]):
         # region Game Executable
 
@@ -371,23 +386,8 @@ class GameLauncher:
         if Config.Launcher.active_importer == 'ZZMI' and Config.Active.Importer.capture_frame_times:
             self.start_zzmi_frame_capture(launch_context.process_name, game_exe_path)
 
-        inject_dll_paths = []
-        if Config.Active.Importer.extra_libraries_enabled:
-            inject_dll_paths.extend(Config.Active.Importer.extra_dll_paths)
-
-        if Config.Active.Importer.xxmi_dll_inject_mode != InjectMode.SKIP or inject_dll_paths:
-
-            injector_context = InjectorContext(
-                injector_path=self.xxmi_injector.package_path / '3dmloader.dll',
-                process_name=launch_context.process_name,
-                use_hook=Config.Active.Importer.xxmi_dll_inject_mode == InjectMode.HOOK,
-                xxmi_dll_path=Config.Active.Importer.importer_path / 'd3d11.dll',
-                inject_dll_paths=list(Config.Active.Importer.extra_dll_paths) if Config.Active.Importer.extra_libraries_enabled else [],
-            )
-
-            # Start game (or wait for manual start) and inject DLLs to game process.
-            # * For HOOK mode, injector setup is happening before game start for SetWindowsHookEx.
-            # * For INJECT mode, injector waits for game process to spawn and modifies DLL path with WriteProcessMemory.
+        injector_context = self.get_injector_context(launch_context.process_name)
+        if injector_context is not None:
             with MigotoInjector(injector_context) as injector:
                 self._start_game_exe(launch_context, platform_manager)
                 injector.run()
