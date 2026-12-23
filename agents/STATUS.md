@@ -1,5 +1,7 @@
 # XXMI Launcher status
 
+- [x] ZZMI now uses Direct for new and saved Hook settings. The launcher rechecks the mode before loading, so the desktop-wide hook cannot reach Explorer or other applications through ZZMI. Skip and the other importers keep their settings. Direct requires access to the game process.
+- [x] Offline validation passed 98 focused tests with one Windows symlink skip, 90 configuration comparisons across six importers and menu checks in all seven bundled languages. The loader was mocked. No live installation changes, game launch or confirmation of the exact native crash site.
 - [x] Ported the prepared-loading DLL patches to XXMI Libs v1.4.6 (`tools/PreparedLoading/native-1.4.6.patch`). Build `73df9d35cc4d` passed every native Windows fixture; the runtime fixture passed 5 of 5 repeats. Fixed a watcher race that made prepared resources look changed (failed 4 of 5 before).
 - [x] The launcher accepts fork DLL builds whose hashes are in `core/fork_builds.py` (importer settings > Fork XXMI DLL). Publisher checks are unchanged. `tests/test_launcher_fork_build_flow.py` clicks through refusal, installation, cancelling and rollback in the real window; it passed on Windows. Known limits: other importers cannot launch while a build is selected, rollback after a launch puts back the whole `d3dx.ini` saved at selection (the dialog says so), and `background-reload.patch` still targets v1.2.2.
 - [ ] Try build `73df9d35cc4d` in game and compare loading and frame times with the original v1.4.6 DLL. No speedup is proven.

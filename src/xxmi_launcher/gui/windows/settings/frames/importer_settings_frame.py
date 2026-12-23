@@ -58,13 +58,24 @@ class ModelImporterSettingsFrame(SettingsContentFrame):
                             label_text=L("importer_settings_inject_mode_label", "XXMI DLL Injection Mode"),
                             widget=OptionWidget.DROPDOWN,
                             value_variable="Vars.Active.Importer.xxmi_dll_inject_mode",
-                            dropdown_values=InjectMode,
+                            dropdown_values={
+                                mode: mode.value.relocalize() for mode in Config.Active.Importer.supported_inject_modes
+                            },
                             tooltip=L("advanced_settings_custom_launch_inject_mode_option_menu_tooltip", """
                                 Defines the way of **XXMI DLL** injection into the game process.
                                 
                                 * **{general_settings_inject_mode_direct}:** Use `WriteProcessMemory`, more reliable but requires direct memory access.
                                 * **{general_settings_inject_mode_hook}:** Use `SetWindowsHookEx`, less reliable, but potentially less prominent for anti-cheats.
                                 * **{general_settings_inject_mode_skip}:** Skip **XXMI DLL** injection.
+                            """) if InjectMode.HOOK in Config.Active.Importer.supported_inject_modes else L(
+                                "importer_settings_zzmi_inject_mode_tooltip", """
+                                **{general_settings_inject_mode_direct}** loads the XXMI DLL into the selected game process.
+                                It needs permission to access that process.
+
+                                **{general_settings_inject_mode_skip}** leaves the DLL out unless you list it in Extra Libraries.
+
+                                ZZMI converts older **{general_settings_inject_mode_hook}** settings to **{general_settings_inject_mode_direct}**
+                                because a desktop-wide hook can crash Windows Explorer and other applications.
                             """),
                         ),
 
