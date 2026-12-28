@@ -1,7 +1,8 @@
 # XXMI Near-Instant In-Game Mod Activation — Implementation Plan
 
 **Date:** October 21, 2026  
-**Status:** Source-reviewed implementation proposal; no implementation, deployment, or live performance validation is claimed.  
+**Status** — Original design and acceptance targets. For implemented launcher controls, the v1.4.6 port and remaining tests, see [current status](tools/PreparedLoading/COMPLETION-STATUS.md) and [qualification](tools/PreparedLoading/qualification/release-status.md).
+
 **Primary codebase:** `SpectrumQT/XXMI-Libs-Package`  
 **Source baseline inspected:** `a7847eae82aaac32175c9a7d199673d5c9323bcd`  
 **Secondary integration:** `SpectrumQT/XXMI-Launcher`  
@@ -193,7 +194,7 @@ Compare incremental and clean builds structurally and behaviorally. Keep a full-
 
 **Tasks**
 
-Add version-gated launcher controls for off/adaptive/prepared-profile behavior, preparation progress, memory limits, and diagnostics. Show “preparing,” “ready,” and compatibility reasons separately from mod enabled/disabled status. New options are proposed; they are not current XXMI settings.
+Add version-gated launcher controls for off/adaptive/prepared-profile behavior, preparation progress, memory limits, and diagnostics. Show “preparing,” “ready,” and compatibility reasons separately from mod enabled/disabled status. For the implemented settings and the two recovery paths, see [installation and recovery](tools/PreparedLoading/NORMAL-INSTALLATION.md).
 
 Use an isolated development package and a supported update/deployment path. Record the loaded DLL identity, preserve package authenticity checks, and prevent upstream updates from silently replacing the test binary. Do not overwrite an active library, broaden trust settings, or require mod authors to rewrite their packages.
 

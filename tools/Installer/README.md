@@ -1,11 +1,12 @@
 # Original XXMI Launcher installer
 
-This project authors its own WiX 3 MSI from the standard launcher payload. It
-does not use GPMI packaging code or the unpublished Advanced Installer project.
-The output is one development MSI, not a portable launcher ZIP. Windows signing
-and the existing XXMI updater package signatures remain separate release steps.
+XXMI Launcher manages model importers for Windows games. This WiX project builds a development MSI from the [launcher payload](../PreparedLoading/LAUNCHER-PACKAGING.md). The fork's release ZIP uses a separate workflow.
 
-On Windows with Python 3.12 and WiX 3.14 already available:
+**The historical development MSI was withdrawn after a Defender detection.** Keep it quarantined. See the [security status](../../development-builds/installer/1202392c4aea/SECURITY-STATUS.md).
+
+## Build and inspect
+
+From the repository root, use an elevated PowerShell 7 on Windows x64 with Python 3.12 x64 and preinstalled WiX 3.14. Pass `-WixBin` to the MSI script if it cannot find `candle.exe` and `light.exe`. Use fresh output directories. A rebuild removes prior MSI output and receipts. Use the same version in both steps, with numeric components up to `255.255.65535`. The version below is an example.
 
 ```powershell
 ./tools/PreparedLoading/build-launcher.ps1 -OutputDirectory ./work/launcher-package -Version 2.4.10

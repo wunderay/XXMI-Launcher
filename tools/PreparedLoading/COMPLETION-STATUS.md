@@ -1,9 +1,8 @@
 # Implementation and normal release status
 
-Prepared loading is integrated into the existing launcher's ordinary library
-update, settings and recovery paths. PR #2 is ready for code review, not a draft.
-The native implementation and automated Windows checks pass for the exact
-candidate below. **The development MSI download is withdrawn after a reported
+XXMI Launcher supports ordinary library updates and recovery plus an optional experimental DLL. The [current native candidate](native-1.4.6-candidate.json) applies `native-1.4.6.patch` to XXMI Libs v1.4.6. The [Windows build record](../../development-builds/prepared-loading/73df9d35cc4d/BUILD-INFO.json) identifies the DLL and corresponding source for `1.4.6-prepared.1`. Windows fixtures do not establish a speedup, compatibility or first-frame appearance in a game.
+
+**The development MSI download is withdrawn after a reported
 Defender `Trojan:Script/Wacatac.B!ml` detection.** See the
 [antivirus investigation](../../development-builds/installer/1202392c4aea/SECURITY-STATUS.md).
 Prior functional/integrity checks did not establish antivirus clearance.
@@ -15,16 +14,16 @@ It preserves the existing installation identity and adds standard MSI updater
 window handling and numeric version comparisons. Windows compilation, read-only
 payload inspection and isolated inert-fixture lifecycle tests passed. The
 [development MSI evidence](../../development-builds/installer/1202392c4aea/README.md)
-is retained with its download recommendation withdrawn. No normal release/deployment has occurred, and actual-game
-qualification remains open. The earlier [build research](PUBLIC-BUILD-RESEARCH.md)
+is retained for investigation. Official prepared-loading delivery and actual-game
+qualification remain open. The earlier [build research](PUBLIC-BUILD-RESEARCH.md)
 is historical context, not the implementation recipe.
 
-## Current normal user flow
+## Publisher packages
 
 - Install and update XXMI libraries through the existing launcher controls.
 - Configure preparation inside Importer settings when the authenticated library
-  advertises support. Unsupported or unsigned support remains disabled with a
-  reason; users do not select a development ZIP or paste metadata.
+  advertises support. The normal update path needs no development ZIP. If a
+  capability cannot be verified, its controls stay disabled.
 - Use library recovery for the previous authenticated installation, or the
   ordinary Repair action after an interrupted first install.
 
@@ -33,12 +32,11 @@ its manifest. Durable barriers, fixed-root validation, protected staging and
 idle-process checks cover partial writes and recovery. Rollback preserves Mods,
 nvapi and unrelated INI edits. The existing publisher trust checks remain intact.
 
-The launcher payload uses `Resources/Bin/XXMI Launcher.exe` with the original
-root calculation, Themes and Locale. It supports a release-owner-supplied
-version. The build helper stages a payload for maintained installer/release
-integration and does not publish another standalone launcher archive. The native
-tag-package producer includes capability metadata beside the DLLs; metadata
-remains unsigned/development until the existing release owner signs it.
+## Fork builds
+
+- The [release workflow](../../.github/workflows/release.yml) archives the launcher payload with `Resources/Bin/XXMI Launcher.exe`, Themes and Locale. The native DLL has its own build.
+- **Fork XXMI DLL** accepts only the DLL and capability bytes listed in [`fork_builds.py`](../../src/xxmi_launcher/core/fork_builds.py). It suspends library updates and other importer launches. [Review the rollback procedure](NORMAL-INSTALLATION.md#optional-fork-dll) before selection. After deployment it restores all of the saved `d3dx.ini`.
+- The [Windows workflow](../../.github/workflows/prepared-loading-checks.yml) builds the v1.4.6 port. For the separate `background-reload.patch` it checks only whether the patch applies to the older patched v1.2.2 tree. That design patch is outside the v1.4.6 build.
 
 ## Implemented
 
@@ -60,7 +58,7 @@ physical residency, rendered correctness or a hardware performance target.
 New native code follows the original repository's tab indentation and readable
 multiline control flow; formatting-only passes preserved C++ tokens.
 
-## Exact candidate and completed verification
+## Earlier Windows verification on the v1.2.2 base
 
 - Launcher MSI producer: `1202392c4aea7a682da81e63b8e41b6c98fbcc07`.
 - Normal runtime verification source: `9cc5505f3777050b75797474448e2ba153876a48`.
@@ -72,8 +70,8 @@ multiline control flow; formatting-only passes preserved C++ tokens.
   41 passed, two platform skips; inert install/upgrade/repair/uninstall;
   real MSI default ICE and exact embedded hashes for all 1,801 files.
 
-The subsequent producer changes affect installer validation/tests only; launcher
-runtime source is unchanged from the full Windows run. The MSI and receipts
+The MSI producer used the launcher runtime from that Windows run.
+The results apply to the listed revisions. The MSI and receipts
 were downloaded and their hashes checked again. The real MSI was never installed.
 
 All three jobs passed at that source:
@@ -117,8 +115,8 @@ acceptance bound to the complete paired evidence manifest.
    development MSI delivery. Prior qualification covered the functional and
    integrity checks described above. The native metadata, DLLs
    and outer package must be authenticated through the existing signer before
-   the launcher accepts support. No signing key or substitute trust path is
-   created by this work.
+   the publisher update path accepts support. The fork selection described above
+   does not qualify an upstream release.
 2. Transfer and inspect original collector 0.1.6 baseline files. The forwarded
    paths and hashes remain a reported receipt, not transferred evidence.
 3. Collect pinned paired actual-game scenarios and the plan's memory, recovery,
@@ -126,11 +124,7 @@ acceptance bound to the complete paired evidence manifest.
    human acceptance and release qualification. The user launches Zenless
    manually; screenshots remain optional supporting evidence.
 
-Only isolated inert fixture MSI installations are authorized in disposable CI;
-the real MSI is inspected without installation. No active DLL deployment, game launch, UAC, signing, release
-publication or merge was performed. Prior standalone portable development
-archives are retained as historical evidence and are not the current normal
-release delivery. The original Phase 0 patch remains unchanged.
+The installer tests use isolated inert fixtures. The real development MSI was inspected without installation. Older portable builds and the original Phase 0 patch remain as historical evidence.
 
 See [normal installation/release handoff](NORMAL-INSTALLATION.md) and
 [the qualification protocol](qualification/README.md).

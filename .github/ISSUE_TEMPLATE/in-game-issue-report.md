@@ -11,7 +11,7 @@ assignees: ''
 
 ---
 
-> 💡  Most in-game issues are **game-specific** and not directly related to **XXMI Launcher** or the **XXMI DLL**. Such reports **will not be accepted here** and should be routed to Model Importer repositories instead. Model Importers are being maintained by different devs and they won't check this thread.
+For issues specific to this fork's ZIP import, mod hash updates, backup, rollback or viewer, use **XXMI Launcher Bug Report**. Include the build, importer and any selected fork DLL version. For game-specific issues, use the importer links below.
 
 ---
 

@@ -23,7 +23,7 @@
 - The launcher is Windows-only; the GUI cannot run on Linux.
 - Fast check (Linux, needs the `cryptography`, `psutil` and `pillow` pins from `requirements.txt`):
   `PYTHONPATH=src/xxmi_launcher python3 -m unittest discover -s tests -q`
-  Expect OK with about 31 skips (Windows-only, plus tests needing packages not installed). Without `PYTHONPATH`, 3 modules fail with `No module named core`.
+  Use Python 3.12. Windows-only and optional-dependency tests can skip. Use `-v` for the reasons. Omitting `PYTHONPATH` can prevent imports of `core`.
 - CI runs the same command in `.github/workflows/linux-tests.yml` (PRs and main).
 - Exact-byte evidence: never edit, re-encode, normalize line endings in, or regenerate anything under
   `development-builds/`, tracked binaries, or `.gitattributes`-protected files

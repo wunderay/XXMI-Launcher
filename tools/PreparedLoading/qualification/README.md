@@ -1,19 +1,21 @@
 # Offline prepared loading evidence gate
 
-Run with Python 3.10+ and the standard library only:
+XXMI Launcher manages mods for Windows games. This tool checks recorded evidence for prepared mod loading without launching a game or installing a library.
+
+From the repository root, use Python 3.10+ and the standard library. Replace `bundle/manifest.json` with the path to your evidence manifest.
 
 ```
 python tools/PreparedLoading/qualify.py bundle/manifest.json --output-dir qualification-report
 ```
 
-The command reads local files and writes JSON and Markdown reports. It never launches a game, requests UAC, deploys DLLs, signs releases, or uses the network. Exit 0 requires full release qualification; exit 1 means a gate failed or remains pending. A valid diagnostic collection, a qualified prepared scenario, and a qualified full release are separate results. A partial supported matrix entry can exist while full release qualification remains pending. No entry is inferred for another importer.
+Choose a fresh output directory. The command writes or replaces `qualification.json` and `qualification.md`. Exit 0 requires full release qualification; exit 1 means a gate failed or remains pending. A valid diagnostic collection, a qualified prepared scenario, and a qualified full release are separate results. A partial supported matrix entry can exist while full release qualification remains pending. No entry is inferred for another importer.
 
-`manifest.schema.json` describes the interchange envelope. The executable performs the authoritative semantic validation; no schema dependency is installed. Each reference is `{ "path": "relative/local/file", "sha256": "64 lowercase hex digits" }`. Files must resolve inside the bundle, exist, match their digest and remain at most 64 MiB each. CSVs have at most 250,000 rows. Duplicate JSON keys, missing files, malformed/nonfinite measurements, altered hashes, truncated CSVs, duplicate pairs and mismatched conditions fail closed. Collect bounded separate complete sessions rather than discard records to fit these limits.
+`manifest.schema.json` describes the interchange envelope. The executable performs the authoritative semantic validation; no schema dependency is installed. Each reference is `{ "path": "relative/local/file", "sha256": "64 lowercase hex digits" }`. Files must resolve inside the bundle, exist, match their digest and remain at most 64 MiB each. The bundle can reference up to 512 distinct artifact paths totaling at most 512 MiB. CSVs have at most 250,000 rows. Duplicate JSON keys, missing files, malformed/nonfinite measurements, altered hashes, truncated CSVs, duplicate pairs and mismatched conditions fail closed. Collect bounded separate complete sessions rather than discard records to fit these limits.
 
-The synthetic example is executable contract documentation, **NOT game evidence or qualification**. Reproduce its negative report with:
+The synthetic example should exit **1**. The diagnostic collection passes, but synthetic data cannot qualify a real game or a release. Compare the result with the [expected report](examples/synthetic-report/qualification.md).
 
 ```
-python tools/PreparedLoading/qualify.py tools/PreparedLoading/qualification/examples/synthetic/manifest.json --output-dir /tmp/synthetic-qualification
+python tools/PreparedLoading/qualify.py tools/PreparedLoading/qualification/examples/synthetic/manifest.json --output-dir synthetic-qualification
 ```
 
 ## Run and capture contract

@@ -16,4 +16,4 @@ Disabled paths are skipped. Active links, overlapping output paths and existing 
 
 ## Measure duplicate atlas blocks
 
-Run python tools/perf/pack_atlas.py PATH.dds to measure a legacy 2048-wide single-mip DX10 RGBA8 atlas. The checker packs in memory and compares every block including the neighboring texels used by bilinear filtering. Its JSON report includes the original and packed byte counts. The command leaves the source unchanged. A packed atlas needs a matching reader. Other widths and formats are outside this layout.
+Run `python tools/perf/pack_atlas.py PATH.dds` on a legacy single-mip DX10 RGBA8 atlas with straight alpha. The source must be 2,048 pixels wide with a height divisible by 128 and at most 16,384 pixels. The checker packs in memory and compares every block including the neighboring texels used by bilinear filtering. Its JSON report includes the original and packed byte counts. The command leaves the source unchanged. A packed atlas needs a matching reader. Other widths and formats are outside this layout.

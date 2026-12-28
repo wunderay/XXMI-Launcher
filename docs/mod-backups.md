@@ -28,6 +28,16 @@ The native behavior is defined by [user-state path selection and loading](https:
 
 The backup requires a nonempty saved-state file. It records file contents, relative names, directory membership and modification times, and verifies every archived file with SHA-256. If files change during capture, it refuses to publish that backup. Archives use the same version 1 format as the standalone exact-settings snapshot tool.
 
+## Check an archive without restoring
+
+Keep the ZIP private. It contains launcher settings and can include credentials. From a source checkout, set `$archive` to the ZIP path and run the following in PowerShell.
+
+```powershell
+python src/xxmi_launcher/core/mod_state_snapshot.py verify --archive "$archive"
+```
+
+This verifies the archive without restoring it. Add `--root "$launcher"` to compare with an existing launcher folder. Exit 0 means verification succeeded, 1 indicates an error and 2 means the compared folder differs.
+
 ## Restore a backup
 
 1. Close all games and other programs editing the launcher folder.

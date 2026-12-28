@@ -1,5 +1,12 @@
 # XXMI Launcher status
 
+- [x] The [installation guide](../README.md#installation) separates the fork's Windows ZIP from upstream updates and the withdrawn MSI. [Library recovery](../tools/PreparedLoading/NORMAL-INSTALLATION.md#optional-fork-dll) distinguishes cancelling a selection from restoring a deployed build. The hash catalog has no patch entries yet.
+- [x] Linux test instructions use Python 3.12 and the workflow pins. The synthetic [qualification example](../tools/PreparedLoading/qualification/README.md) must exit 1. Windows UI, packaged builds and real-game behavior require separate evidence.
+
+## Current constraints and prior measurements
+
+Results below describe the named builds and local data at the time of each check. They do not establish performance for another version or installation.
+
 - [x] ZZMI now uses Direct for new and saved Hook settings. The launcher rechecks the mode before loading, so the desktop-wide hook cannot reach Explorer or other applications through ZZMI. Skip and the other importers keep their settings. Direct requires access to the game process.
 - [x] Offline validation passed 98 focused tests with one Windows symlink skip, 90 configuration comparisons across six importers and menu checks in all seven bundled languages. The loader was mocked. No live installation changes, game launch or confirmation of the exact native crash site.
 - [x] Ported the prepared-loading DLL patches to XXMI Libs v1.4.6 (`tools/PreparedLoading/native-1.4.6.patch`). Build `73df9d35cc4d` passed every native Windows fixture; the runtime fixture passed 5 of 5 repeats. Fixed a watcher race that made prepared resources look changed (failed 4 of 5 before).
@@ -8,15 +15,15 @@
 - [ ] Next native build: signal the watch event when `Arm` fails in `ChangeMonitor.cpp`, so a dying watch can never read as unchanged (review finding, not reproduced).
 - [x] Download inbox watches a user-selected folder and atomically installs stable ZZMI ZIPs. Known override overlaps install disabled.
 - [ ] Verify in-game switching on Windows against one refresh interval, at most 16.67 ms at 60 FPS. Measure input-to-complete-model time and the affected frame intervals independently. The live 40-second capture had six intervals above 100 ms and peaked at 550.51 ms. It did not label individual switches.
-- [x] Hotkey assignment checks installed bind files and uses Alt+X first with one-handed two-key fallbacks, with fallbacks. Audited 20 stock and example INIs.
+- [x] Hotkey assignment checks installed bind files and uses Alt+X first with one-handed two-key fallbacks. Audited 20 stock and example INIs.
 - [ ] Missing LODs. Validated mappings generate overrides. Upgrades preserve bytes, queue unresolved reports, and apply only confirmed compatible repairs. The opt-in watcher asks Codex to diagnose detected breakage. Verify live draw evidence on Windows.
 - [x] Offline viewer rendered installed Alice and Anby mod draws on a Windows Radeon RX 9070 XT. Verified material-map loading, sRGB sampling, alpha cutouts, indexed outfit selection, shared depth and supplied Direct3D camera projection. The nine viewer tests pass. The full Windows suite reports the same 16 failures and 25 errors on the unmodified checkout.
 - [x] Imported local ZZZ 3.4.0 stock meshes and textures for 37 outfit profiles. Verified 886 installed library files. The portable viewer exposes per-profile and library-wide diagnostics in the desktop browser, CLI and MCP. Twelve focused viewer tests pass. GPU checks include the restored Anby face, the combined lower-detail Nicole face and Rina's damaged INI.
 - [ ] Compare the character preview against a matched in-game frame with the same pose, stock geometry, camera, lighting and material parameters.
-- [ ] Automatic frame recording starts with ZZMI when PresentMon is installed and writes local timings without gameplay interaction.
+- [x] Recording defaults to on and requires the supported PresentMon binary. [Recorded intervals](../docs/zzmi-performance.md) alone cannot identify the first frame showing a complete outfit.
 - [ ] Automatic memory streaming and no-stutter acceptance. Existing signed native capability and real Windows/D3D11 sessions are required.
 - [x] Made mod-file prefetch opt-in after a real fork launch read 4.13 GB during game startup. With the same mod folder and signed 1.4.5 runtime, the first observed frame arrived at 12.57 s on the tuned fork and 15.72 s on official 2.5.0 in one Windows launch pair. The fork entered gameplay during the recording, so the full recordings cannot establish a gameplay memory or frame-time improvement.
-- Follow Avalon naming, commit and decision rules for this standalone fork. The roster resolves Cloud commits to Vivi Edelfelt Aetherwyn.
+- Follow the standalone fork’s [agent rules](../AGENTS.md) and resolve the current model’s signing name from the Avalon roster.
 - [x] Viewer profile rebuilds resolve texture resources shared between INI namespaces in the same mod. Eleven focused tests passed. Seed retained the same draws across thirteen selector states. Before and after previews matched byte for byte for Seed, Trigger and Yanagi on the RX 9070 XT.
 - [x] Audited 32 active character mod folders and three shared support folders, excluding Evelyn. Installed verified texture, mesh-buffer and slider optimizations. Compared 638 default mod draws across 36 profiles and 1,392 slider states. Timed representative duplicated texture loads for nine characters on D3D11.
 - [ ] Confirm Trigger's first-switch appearance in game after the final LOD buffer changes. In the earlier capture Trigger appeared late and Seed appeared on time.

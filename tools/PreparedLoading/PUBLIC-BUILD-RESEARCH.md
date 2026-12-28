@@ -1,5 +1,7 @@
 # Public launcher build/release research
 
+This is an October 2026 research snapshot. The fork now has a [launcher packaging workflow](LAUNCHER-PACKAGING.md) and a [development MSI project](../Installer/README.md). See [current status](COMPLETION-STATUS.md) before using any build.
+
 Checked on 2026-10-25 after the user supplied the upstream repository URL.
 This research did not build, install, sign or publish anything.
 
@@ -79,8 +81,7 @@ publisher's private key nor authority to publish an accepted upstream update.
 ## Result
 
 The exact upstream Advanced Installer project was not found publicly. A working
-public Nuitka/WiX MSI reference was found, so a reproducible fork build can be
-developed without waiting for that project. Official updater delivery still
+public Nuitka/WiX MSI reference showed that a separate installer was possible. Official updater delivery still
 requires the authorized publisher release/signing process; real-game
 qualification remains separate. The normal source integration and its already
 recorded automated verification are unchanged by this research.

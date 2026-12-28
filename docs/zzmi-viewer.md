@@ -6,7 +6,7 @@ The ZZMI viewer renders local mod buffers to PNG with OpenGL 3.3. Its character 
 
 Use a Python 3.12 environment and a dedicated directory such as `C:\ZZMI Viewer Assets`. Put only the assets you want the agent to inspect in that directory.
 
-From a source checkout on Windows, install the optional viewer dependencies and register the stdio MCP server. Replace the example paths with yours.
+Run the source examples from the repository root. On Windows, install the optional viewer dependencies with the first command. The other two commands grant a Codex client access to the selected directory through the stdio MCP server. Skip them for local, one-shot rendering. Replace the example paths with yours.
 
 ```powershell
 python -m pip install -r tools/ZZMIViewer/requirements.txt
@@ -50,13 +50,15 @@ For local tooling, `tools/ZZMIViewer/geometry.py` exposes `probe_geometry(root, 
 
 ## Stock characters and mod diagnostics
 
-Open **Browse Models.cmd**, select an installed outfit, and choose **Check mod** for its findings. **Check all mods** saves a JSON report for the library. The browser looks up the mods directory in the nearby launcher's configuration or prompts for a folder. Use `--assets-dir` and `--stock-dir` to select different roots. Cache references are relative to those roots.
+For the desktop browser, [set up the viewer runtime](#optional-local-data-and-playback). Open **Browse Models.cmd**, select an installed outfit, and choose **Check mod** for its findings. **Check all mods** saves a JSON report for the library. The browser looks up the mods directory in the nearby launcher's configuration or prompts for a folder. Use `--assets-dir` and `--stock-dir` to select different roots. Cache references are relative to those roots.
 
 The MCP tool `diagnose_mods` checks every prepared profile, or one named by its `mod` argument. It validates the default outfit draws against the current files, decodes their explicit textures, checks for missing declared resources, and flags collapsed or unusually stretched triangles. Errors identify a failed check in the prepared scene. Review findings can include optional resources or deliberately long geometry. Changed source INIs trigger a rebuild notice. The checks cover static geometry and material bindings. Animation, cloth deformation, in-game switches and shader-specific effects need a runtime comparison.
 
+Set `$mods` and `$stock` to the local Mods directory and prepared library. Set `$profile` to a profile name in that library.
+
 ```powershell
-python server.py --assets-dir "$mods" --stock-dir "$stock" --diagnose --report diagnostics.json
-python server.py --assets-dir "$mods" --stock-dir "$stock" --mod "$profile" --output preview.png
+python tools/ZZMIViewer/server.py --assets-dir "$mods" --stock-dir "$stock" --diagnose --report diagnostics.json
+python tools/ZZMIViewer/server.py --assets-dir "$mods" --stock-dir "$stock" --mod "$profile" --output preview.png
 ```
 
 The diagnostic command returns 1 if a profile has errors and 0 after a completed check with only passed or review results.
@@ -64,7 +66,7 @@ The diagnostic command returns 1 if a profile has errors and 0 after a completed
 To rebuild after a game or mod update, select a compatible AnimeStudio CLI release, a local checkout of the ZZZ model component hashes and a writable working directory. Supply the game installation containing `ZenlessZoneZero_Data`. For a DLL release also specify its .NET host. Store the output under `stock` beside the viewer or pass it with `--stock-dir`. The import reads the shipped and patched archives and may take several minutes. The disposable working directory contains reader-generated indexes and exports. The prepared library contains the relative profiles and converted assets used at render time.
 
 ```powershell
-python prepare_stock.py --game-dir "$game" --mods-dir "$mods" --component-dir "$components" --cache-dir "$stock" --work-dir "$scratch" --reader "$reader" --dotnet "$dotnet"
+python tools/ZZMIViewer/prepare_stock.py --game-dir "$game" --mods-dir "$mods" --component-dir "$components" --cache-dir "$stock" --work-dir "$scratch" --reader "$reader" --dotnet "$dotnet"
 ```
 
 Component metadata can be supplied as character-named JSON files or as the original PlayerCharacterData directory. Sources for the reader and component tables are [AnimeStudio](https://github.com/EIHRTeam/AnimeStudio) and [ZZ-Model-Importer-Assets](https://github.com/leotorrez/ZZ-Model-Importer-Assets).
@@ -117,7 +119,13 @@ The viewer evaluates local animation curves. It does not simulate all game physi
 
 ### Measure a route or compare reference frames
 
-Run the executable with `--step "stock:Robin" --step "mod:Trigger-Mecha v1.0" --step "stock:Robin" --report results.json --frames-dir frames`. Each step records elapsed time to complete PNG pixels, mesh and texture bytes uploaded, the draw count and a pixel digest. Repeated visits report whether the rendered pixels match. Use `--fresh` to bypass the completed-image cache. OS file caches and driver caches may remain warm.
+A route requires a Mods directory, a prepared library and `--report`. Supply the directories explicitly or configure them in `viewer.local.json`. Use names present in your library. For example, run the following from the checkout or substitute the packaged `ZZZ Viewer.exe` for the Python script.
+
+```powershell
+python tools/ZZMIViewer/viewer_app.py --assets-dir "$mods" --stock-dir "$stock" --step "stock:Robin" --step "mod:Trigger-Mecha v1.0" --step "stock:Robin" --report results.json --frames-dir frames
+```
+
+Each step records elapsed time to complete PNG pixels, mesh and texture bytes uploaded, the draw count and a pixel digest. Repeated visits report whether the rendered pixels match. Use `--fresh` to bypass the completed-image cache. OS file caches and driver caches may remain warm.
 
 A JSON `--route-file` accepts an array of step strings or objects with a `step` and an `options` object. Each option key is the control's INI source, a vertical bar, and its variable name. The report lists available controls and values. Pass `--reference-dir` containing corresponding `001.png`, `002.png` and subsequent images at the same viewport to measure RGB differences. A pixel mismatch or missing reference produces a nonzero exit code. Exact comparisons require matching camera, pose, lighting and content.
 
@@ -153,7 +161,7 @@ The replay tool executes the captured GPU commands through a selected event. It 
 
 ### Inspect an authored animation
 
-Choose **Animation clip…** in the desktop viewer to open a prepared clip, play or pause, or select a numbered frame. The included 3.4 Trigger sample pairs her stock LOD3 mesh and skeleton with the archive's MainCity sprint loop. Its 36 source frames span 0.6 seconds at 60 Hz. The renderer uses all 190 bones. The character view frames the three body and face groups. The rifle group is positioned below the body throughout this clip and is excluded from this view.
+Choose **Animations…** in the desktop viewer, then use **Prepared clip** or **Open file…** to select a local manifest. Play, pause or select a numbered frame. Prepare your own assets first. The example for Trigger in version 3.4 pairs her stock LOD3 mesh and skeleton with the archive's MainCity sprint loop. Its 36 source frames span 0.6 seconds at 60 Hz. The renderer uses all 190 bones. The character view frames the three body and face groups. The rifle group is positioned below the body throughout this clip and is excluded from this view.
 
 The desktop clip selector and the agent's `list_clips` tool discover prepared manifests in `clips/<id>/manifest.json` alongside the selected library. The default is the host's `--clip-manifest` or sibling `clip-sample/manifest.json`. Use `inspect_clip` with a returned `clip` ID for its source frame count and rig coverage. For example, send `{"clip":"trigger-switch-in","frame":54,"size":384,"yaw":12}` to `render_clip_frame` to render the middle of Trigger's switch-in attack. Omitting `clip` uses the default. Source frame rate describes authored motion. The preview uses the viewer's lighting and materials.
 
